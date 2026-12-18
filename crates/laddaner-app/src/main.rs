@@ -1,5 +1,6 @@
 mod app;
 mod graphics;
+mod icons;
 mod text_field;
 mod theme;
 mod views;
@@ -9,6 +10,7 @@ use gpui::{AppContext, Bounds, Size, TitlebarOptions, WindowBounds, WindowOption
 use tracing_subscriber::EnvFilter;
 
 use crate::app::LaddanerApp;
+use crate::icons::LaddanerAssets;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -17,7 +19,7 @@ fn main() -> Result<()> {
         )
         .init();
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(LaddanerAssets);
     app.run(|cx| {
         let bounds = Bounds::centered(
             None,
