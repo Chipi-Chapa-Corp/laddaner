@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    SharedString, Window, div, px,
+    Pixels, SharedString, Window, div, px,
 };
 
 use crate::theme;
@@ -15,6 +15,7 @@ pub struct TextField {
     value: String,
     placeholder: SharedString,
     masked: bool,
+    large: bool,
     cursor: usize,
     selected_all: bool,
     focus_handle: FocusHandle,
@@ -33,6 +34,7 @@ impl TextField {
         placeholder: impl Into<SharedString>,
         initial: impl Into<String>,
         masked: bool,
+        large: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let value = initial.into();
@@ -41,6 +43,7 @@ impl TextField {
             value,
             placeholder: placeholder.into(),
             masked,
+            large,
             cursor,
             selected_all: false,
             focus_handle: cx.focus_handle(),
@@ -227,6 +230,9 @@ impl Render for TextField {
             )
         };
 
+        let height: Pixels = if self.large { px(46.) } else { px(34.) };
+        let caret_h: Pixels = if self.large { px(22.) } else { px(15.) };
+
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -235,19 +241,19 @@ impl Render for TextField {
             .items_center()
             .w_full()
             .min_w_0()
-            .h(px(38.))
-            .px_3()
-            .rounded(px(10.))
-            .bg(theme::hex(theme::BG_INPUT))
-            .border_1()
+            .h(height)
+            .border_b_1()
             .border_color(if focused {
                 theme::hex(theme::CYAN)
+            } else if self.large {
+                theme::hex_alpha(theme::HAIRLINE_STRONG, 0x00)
             } else {
-                theme::hex(theme::BORDER_DEFAULT)
+                theme::hex(theme::HAIRLINE_STRONG)
             })
             .overflow_hidden()
             .cursor_text()
-            .text_sm()
+            .when(self.large, |el| el.text_xl())
+            .when(!self.large, |el| el.text_sm())
             .child(if is_empty {
                 div()
                     .flex()
@@ -256,8 +262,8 @@ impl Render for TextField {
                     .child(if focused {
                         div()
                             .w(px(2.))
-                            .h(px(16.))
-                            .mr(px(2.))
+                            .h(caret_h)
+                            .mr(px(3.))
                             .rounded(px(1.))
                             .bg(theme::hex(theme::CYAN))
                     } else {
@@ -272,8 +278,8 @@ impl Render for TextField {
             } else if self.selected_all {
                 div()
                     .px_1()
-                    .rounded(px(4.))
-                    .bg(theme::hex_alpha(theme::CYAN, 0x44))
+                    .rounded(px(3.))
+                    .bg(theme::hex_alpha(theme::CYAN, 0x38))
                     .text_color(theme::hex(theme::TEXT_PRIMARY))
                     .child(display_value)
             } else {
@@ -286,7 +292,7 @@ impl Render for TextField {
                     .child(if focused {
                         div()
                             .w(px(2.))
-                            .h(px(16.))
+                            .h(caret_h)
                             .rounded(px(1.))
                             .bg(theme::hex(theme::CYAN))
                     } else {

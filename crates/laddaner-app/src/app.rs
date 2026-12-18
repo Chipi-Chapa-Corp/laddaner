@@ -121,9 +121,10 @@ impl LaddanerApp {
 
         let omni_input = cx.new(|cx| {
             TextField::new(
-                "Paste magnet, .torrent URL, or search RuTracker / NNM-Club…",
+                "Search RuTracker, NNM-Club — or paste a magnet / .torrent…",
                 "",
                 false,
+                true,
                 cx,
             )
         });
@@ -136,7 +137,9 @@ impl LaddanerApp {
 
         let mut source_fields = HashMap::new();
         for src in &config.sources {
-            let url = cx.new(|cx| TextField::new(src.kind.default_url(), src.base_url.clone(), false, cx));
+            let url = cx.new(|cx| {
+                TextField::new(src.kind.default_url(), src.base_url.clone(), false, false, cx)
+            });
             let secret_placeholder = match src.kind {
                 SourceKind::Torznab => "Torznab API key",
                 SourceKind::RuTracker | SourceKind::NnmClub => "Session cookie (bb_session=…)",
@@ -145,9 +148,10 @@ impl LaddanerApp {
                 SourceKind::Torznab => src.api_key.clone(),
                 SourceKind::RuTracker | SourceKind::NnmClub => src.cookie.clone(),
             };
-            let secret = cx.new(|cx| TextField::new(secret_placeholder, secret_initial, true, cx));
+            let secret =
+                cx.new(|cx| TextField::new(secret_placeholder, secret_initial, true, false, cx));
             let proxy = cx.new(|cx| {
-                TextField::new("Proxy (optional)", src.proxy_url.clone(), false, cx)
+                TextField::new("Proxy (optional)", src.proxy_url.clone(), false, false, cx)
             });
             source_fields.insert(src.id.clone(), SourceFieldSet { url, secret, proxy });
         }
@@ -755,16 +759,7 @@ impl Render for LaddanerApp {
             .size_full()
             .bg(theme::hex(theme::BG_CANVAS))
             .text_color(theme::hex(theme::TEXT_PRIMARY))
-            .child(
-                div()
-                    .w_full()
-                    .h(gpui::px(2.))
-                    .bg(if dl_only {
-                        theme::hex(theme::EMERALD)
-                    } else {
-                        theme::hex(theme::AMBER)
-                    }),
-            )
+            .child(self.render_ambient_wash(dl_only))
             .child(self.render_header(cx))
             .child(self.render_omni_bar(window, cx))
             .child(
@@ -773,8 +768,8 @@ impl Render for LaddanerApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_6()
-                    .pb_6()
+                    .px(gpui::px(44.))
+                    .pb(gpui::px(36.))
                     .child(match self.tab {
                         ActiveTab::Shelf => self.render_shelf(cx).into_any_element(),
                         ActiveTab::Discover => self.render_discover(cx).into_any_element(),
