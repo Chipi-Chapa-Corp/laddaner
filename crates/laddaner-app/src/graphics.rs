@@ -205,20 +205,23 @@ pub fn pixel_velocity_wave(history: Vec<f64>, idle_mode: bool) -> AnyElement {
                 return;
             }
 
-            let samples: Vec<f32> = if idle_mode || history.iter().all(|&v| v < 1.0) {
-                (0..36)
-                    .map(|i| {
-                        let t = i as f32 / 35.0;
-                        0.28 + 0.08 * (t * 4.5).sin()
-                    })
-                    .collect()
-            } else {
-                let peak = history.iter().copied().fold(65_536.0f64, f64::max);
-                history
-                    .iter()
-                    .map(|&v| (v / peak).clamp(0.10, 0.88) as f32)
-                    .collect()
-            };
+            let all_zero = history.is_empty() || history.iter().all(|&v| v < 1.0);
+            if all_zero {
+                let base_y = y0 + h - px(6.);
+                let mut line = PathBuilder::stroke(px(1.5));
+                line.move_to(point(x0, base_y));
+                line.line_to(point(x0 + w, base_y));
+                if let Ok(line_path) = line.build() {
+                    window.paint_path(line_path, theme::hsla(theme::OUTLINE, 0.45));
+                }
+                return;
+            }
+
+            let peak = history.iter().copied().fold(65_536.0f64, f64::max);
+            let samples: Vec<f32> = history
+                .iter()
+                .map(|&v| (v / peak).clamp(0.0, 1.0) as f32)
+                .collect();
 
             let n = samples.len();
             if n < 2 {
@@ -230,7 +233,7 @@ pub fn pixel_velocity_wave(history: Vec<f64>, idle_mode: bool) -> AnyElement {
                 .enumerate()
                 .map(|(i, &val)| {
                     let tx = i as f32 / (n - 1) as f32;
-                    let py = y0 + h * (1.0 - val * 0.78 - 0.08);
+                    let py = y0 + h - px(6.) - (h - px(16.)) * val;
                     point(x0 + w * tx, py)
                 })
                 .collect();

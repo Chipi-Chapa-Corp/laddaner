@@ -23,10 +23,10 @@ use crate::boundary::{
 use crate::config::{Config, ProtectionConfig, SpeedPreset};
 use crate::release::{ParsedRelease, parse_release};
 use crate::scheduling::{PeerActivity, PeerKey, idle_peers, next_peers};
-use crate::tracker::{discover_peers, is_global_ip};
+use crate::tracker::{announce_tracker, is_global_ip, tracker_urls_for};
 
 const BLOCK_SIZE: u32 = 16_384;
-const MAX_INFLIGHT_BLOCKS_PER_PEER: usize = 16;
+const MAX_INFLIGHT_BLOCKS_PER_PEER: usize = 64;
 const RIBBON_BUCKETS: usize = 96;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,68 +217,87 @@ impl ActiveTorrent {
         any_needed
     }
 
-    fn priority_pieces(&self) -> Vec<usize> {
-        let piece_count = self.meta.piece_count();
-        if piece_count == 0 {
-            return Vec::new();
-        }
-        let mut ordered = Vec::with_capacity(piece_count);
-        let mut seen = vec![false; piece_count];
-
-        if self.sequential {
-            for file in &self.meta.files {
-                if !self.selected_files.contains(&file.index) || file.length == 0 {
-                    continue;
-                }
-                let first = (file.offset / self.meta.piece_length) as usize;
-                let last = ((file.offset + file.length - 1) / self.meta.piece_length) as usize;
-                for p in [first, last] {
-                    if p < piece_count && self.needed_pieces[p] && !seen[p] {
-                        seen[p] = true;
-                        ordered.push(p);
-                    }
-                }
+    fn pick_block_from_piece(
+        &mut self,
+        piece_idx: usize,
+        now: Instant,
+        req_timeout: Duration,
+    ) -> Option<(usize, u32, u32)> {
+        let piece_size = self.meta.piece_size(piece_idx) as usize;
+        let buf = self
+            .in_progress
+            .entry(piece_idx)
+            .or_insert_with(|| PieceBuffer::new(piece_size));
+        for (bi, received) in buf.received_blocks.iter().enumerate() {
+            if *received {
+                continue;
+            }
+            let expired = buf.requested_blocks[bi]
+                .is_none_or(|t| now.saturating_duration_since(t) > req_timeout);
+            if expired {
+                buf.requested_blocks[bi] = Some(now);
+                let begin = (bi as u32) * BLOCK_SIZE;
+                let length = BLOCK_SIZE.min((piece_size as u32).saturating_sub(begin));
+                return Some((piece_idx, begin, length));
             }
         }
-
-        for p in 0..piece_count {
-            if self.needed_pieces[p] && !seen[p] {
-                seen[p] = true;
-                ordered.push(p);
-            }
-        }
-        ordered
+        None
     }
 
     fn pick_block_for_peer(&mut self, peer_bitfield: &[bool]) -> Option<(usize, u32, u32)> {
         let now = Instant::now();
         let req_timeout = Duration::from_secs(6);
 
-        let ordered = self.priority_pieces();
-        for piece_idx in ordered {
-            if self.completed_pieces[piece_idx] {
-                continue;
+        let mut active_pieces: Vec<usize> = self
+            .in_progress
+            .keys()
+            .copied()
+            .filter(|&p| {
+                self.needed_pieces.get(p).copied().unwrap_or(false)
+                    && !self.completed_pieces[p]
+                    && peer_bitfield.get(p).copied().unwrap_or(false)
+            })
+            .collect();
+        active_pieces.sort_unstable();
+        for piece_idx in active_pieces {
+            if let Some(req) = self.pick_block_from_piece(piece_idx, now, req_timeout) {
+                return Some(req);
             }
-            if !peer_bitfield.get(piece_idx).copied().unwrap_or(false) {
-                continue;
-            }
-            let piece_size = self.meta.piece_size(piece_idx) as usize;
-            let buf = self
-                .in_progress
-                .entry(piece_idx)
-                .or_insert_with(|| PieceBuffer::new(piece_size));
-            for (bi, received) in buf.received_blocks.iter().enumerate() {
-                if *received {
+        }
+
+        let piece_count = self.meta.piece_count();
+        if self.sequential {
+            let mut boundary_pieces = Vec::new();
+            for file in &self.meta.files {
+                if !self.selected_files.contains(&file.index) || file.length == 0 {
                     continue;
                 }
-                let expired = buf.requested_blocks[bi]
-                    .is_none_or(|t| now.saturating_duration_since(t) > req_timeout);
-                if expired {
-                    buf.requested_blocks[bi] = Some(now);
-                    let begin = (bi as u32) * BLOCK_SIZE;
-                    let length = BLOCK_SIZE.min((piece_size as u32).saturating_sub(begin));
-                    return Some((piece_idx, begin, length));
+                let first = (file.offset / self.meta.piece_length) as usize;
+                let last = ((file.offset + file.length - 1) / self.meta.piece_length) as usize;
+                boundary_pieces.push(first);
+                boundary_pieces.push(last);
+            }
+            for piece_idx in boundary_pieces {
+                if piece_idx < piece_count
+                    && self.needed_pieces[piece_idx]
+                    && !self.completed_pieces[piece_idx]
+                    && peer_bitfield.get(piece_idx).copied().unwrap_or(false)
+                    && let Some(req) = self.pick_block_from_piece(piece_idx, now, req_timeout)
+                {
+                    return Some(req);
                 }
+            }
+        }
+
+        for piece_idx in 0..piece_count {
+            if !self.needed_pieces[piece_idx]
+                || self.completed_pieces[piece_idx]
+                || !peer_bitfield.get(piece_idx).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some(req) = self.pick_block_from_piece(piece_idx, now, req_timeout) {
+                return Some(req);
             }
         }
         None
@@ -952,29 +971,48 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
         }
 
         for (id, ih, left, trackers, public_only) in need_tracker_refresh {
-            let inner_clone = Arc::clone(&inner);
-            tokio::spawn(async move {
-                let info = discover_peers(ih, left, &trackers, public_only).await;
-                let mut map = inner_clone.torrents.lock().unwrap();
-                if let Some(t) = map.get_mut(&id) {
-                    t.seeders = t.seeders.max(info.seeders);
-                    let mut existing: HashSet<SocketAddr> = t.known_peers.iter().copied().collect();
-                    for addr in info.peers {
-                        if existing.insert(addr) {
-                            t.known_peers.push(addr);
+            let urls = tracker_urls_for(&trackers);
+            let total_urls = urls.len();
+            let remaining_trackers = Arc::new(std::sync::atomic::AtomicUsize::new(total_urls));
+            let responded_trackers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for url in urls {
+                let inner_clone = Arc::clone(&inner);
+                let id_clone = id.clone();
+                let rem = Arc::clone(&remaining_trackers);
+                let resp = Arc::clone(&responded_trackers);
+                tokio::spawn(async move {
+                    if let Some(info) = announce_tracker(&url, ih, left, public_only).await {
+                        resp.fetch_add(1, Ordering::Relaxed);
+                        let mut map = inner_clone.torrents.lock().unwrap();
+                        if let Some(t) = map.get_mut(&id_clone) {
+                            t.seeders = t.seeders.max(info.seeders);
+                            let mut existing: HashSet<SocketAddr> =
+                                t.known_peers.iter().copied().collect();
+                            for addr in info.peers {
+                                if existing.insert(addr) {
+                                    t.known_peers.push(addr);
+                                }
+                            }
                         }
+                        inner_clone.wake.notify_one();
                     }
-                    if t.known_peers.is_empty() && t.status != TorrentStatus::Completed {
-                        t.status = TorrentStatus::Stalled;
-                        t.status_detail = format!(
-                            "No peers yet ({} tracker{} replied)",
-                            info.responding_trackers,
-                            if info.responding_trackers == 1 { "" } else { "s" }
-                        );
+                    if rem.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        let responding = resp.load(Ordering::Relaxed);
+                        let mut map = inner_clone.torrents.lock().unwrap();
+                        if let Some(t) = map.get_mut(&id_clone)
+                            && t.known_peers.is_empty()
+                            && t.status != TorrentStatus::Completed
+                        {
+                            t.status = TorrentStatus::Stalled;
+                            t.status_detail = format!(
+                                "No peers yet ({responding} tracker{} replied)",
+                                if responding == 1 { "" } else { "s" }
+                            );
+                        }
+                        inner_clone.wake.notify_one();
                     }
-                }
-                inner_clone.wake.notify_one();
-            });
+                });
+            }
         }
 
         let mut active_keys = HashSet::new();
@@ -1043,7 +1081,7 @@ async fn run_peer_session(inner: Arc<EngineInner>, id: String, key: PeerKey) -> 
         bail!("private peer rejected by boundary");
     }
 
-    let mut stream = timeout(Duration::from_secs(6), TcpStream::connect(key.addr)).await??;
+    let mut stream = timeout(Duration::from_secs(4), TcpStream::connect(key.addr)).await??;
     stream.set_nodelay(true)?;
 
     let raw_hs = build_outbound_handshake(
@@ -1200,6 +1238,7 @@ async fn peer_message_loop(
             }
             5 => {
                 let bits = &body[1..];
+                let mut has_any = false;
                 for (piece_idx, slot) in peer_has.iter_mut().enumerate() {
                     let byte_idx = piece_idx / 8;
                     let bit_idx = 7 - (piece_idx % 8);
@@ -1207,11 +1246,32 @@ async fn peer_message_loop(
                         && (b & (1 << bit_idx)) != 0
                     {
                         *slot = true;
+                        has_any = true;
+                    }
+                }
+                if has_any && peer_choking {
+                    let dl_only = inner.counters.is_download_only();
+                    if let Some(frame) = filter_outbound_message(&[2], dl_only, &inner.counters) {
+                        stream.write_all(&frame).await?;
+                        sent_interested = true;
                     }
                 }
             }
             14 => {
                 peer_has.fill(true);
+                if peer_choking {
+                    let dl_only = inner.counters.is_download_only();
+                    if let Some(frame) = filter_outbound_message(&[2], dl_only, &inner.counters) {
+                        stream.write_all(&frame).await?;
+                        sent_interested = true;
+                    }
+                }
+            }
+            15 => {
+                break;
+            }
+            16 => {
+                inflight = inflight.saturating_sub(1);
             }
             7 if body.len() >= 9 => {
                 inflight = inflight.saturating_sub(1);

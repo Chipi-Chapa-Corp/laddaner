@@ -655,13 +655,22 @@ impl LaddanerApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
-                                            .child(format!(
-                                                "{} / {}  ·  {} {}",
-                                                format_bytes(t.downloaded_bytes),
-                                                format_bytes(t.selected_bytes),
-                                                t.active_peers,
-                                                if t.active_peers == 1 { "peer" } else { "peers" }
-                                            )),
+                                            .child(if t.active_peers > 0 || completed {
+                                                format!(
+                                                    "{} / {}  ·  {} {}",
+                                                    format_bytes(t.downloaded_bytes),
+                                                    format_bytes(t.selected_bytes),
+                                                    t.active_peers,
+                                                    if t.active_peers == 1 { "peer" } else { "peers" }
+                                                )
+                                            } else {
+                                                format!(
+                                                    "{} / {}  ·  {}",
+                                                    format_bytes(t.downloaded_bytes),
+                                                    format_bytes(t.selected_bytes),
+                                                    t.status_detail
+                                                )
+                                            }),
                                     ),
                             )
                             .child(if completed {

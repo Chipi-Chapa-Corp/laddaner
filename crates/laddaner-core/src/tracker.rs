@@ -67,12 +67,7 @@ async fn resolve_target(host: &str, port: u16, public_only: bool) -> Result<Sock
     bail!("no allowed IPv4 address for {host}:{port}")
 }
 
-pub async fn discover_peers(
-    info_hash: [u8; 20],
-    left: u64,
-    trackers: &[String],
-    public_only: bool,
-) -> TrackerSwarmInfo {
+pub fn tracker_urls_for(trackers: &[String]) -> Vec<String> {
     let mut urls: Vec<String> = trackers.to_vec();
     for &default_tr in DEFAULT_TRACKERS {
         if !urls.iter().any(|u| u == default_tr) {
@@ -80,17 +75,36 @@ pub async fn discover_peers(
         }
     }
     urls.truncate(12);
+    urls
+}
+
+pub async fn announce_tracker(
+    url: &str,
+    info_hash: [u8; 20],
+    left: u64,
+    public_only: bool,
+) -> Option<TrackerSwarmInfo> {
+    timeout(
+        Duration::from_secs(4),
+        announce_single(url, info_hash, left, public_only),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
+pub async fn discover_peers(
+    info_hash: [u8; 20],
+    left: u64,
+    trackers: &[String],
+    public_only: bool,
+) -> TrackerSwarmInfo {
+    let urls = tracker_urls_for(trackers);
 
     let mut handles = Vec::with_capacity(urls.len());
     for url in urls {
         handles.push(tokio::spawn(async move {
-            timeout(
-                Duration::from_secs(4),
-                announce_single(&url, info_hash, left, public_only),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
+            announce_tracker(&url, info_hash, left, public_only).await
         }));
     }
 
@@ -219,6 +233,23 @@ async fn announce_udp(
     let sock = UdpSocket::bind("0.0.0.0:0").await?;
     sock.connect(addr).await?;
 
+    let peers = announce_udp_with_port(&sock, info_hash, left, public_only, 0).await;
+    match peers {
+        Ok(info) if !info.peers.is_empty() => Ok(info),
+        Ok(empty_info) => announce_udp_with_port(&sock, info_hash, left, public_only, 1)
+            .await
+            .or(Ok(empty_info)),
+        Err(_) => announce_udp_with_port(&sock, info_hash, left, public_only, 1).await,
+    }
+}
+
+async fn announce_udp_with_port(
+    sock: &UdpSocket,
+    info_hash: [u8; 20],
+    left: u64,
+    public_only: bool,
+    announced_port: u16,
+) -> Result<TrackerSwarmInfo> {
     let mut tid = [0u8; 4];
     rand::rng().fill_bytes(&mut tid);
     let mut connect_pkt = Vec::with_capacity(16);
@@ -251,8 +282,8 @@ async fn announce_udp(
     ann.extend_from_slice(&0u32.to_be_bytes());
     ann.extend_from_slice(&0u32.to_be_bytes());
     ann.extend_from_slice(&key);
-    ann.extend_from_slice(&50i32.to_be_bytes());
-    ann.extend_from_slice(&0u16.to_be_bytes());
+    ann.extend_from_slice(&100i32.to_be_bytes());
+    ann.extend_from_slice(&announced_port.to_be_bytes());
     sock.send(&ann).await?;
 
     let n = sock.recv(&mut buf).await?;
@@ -283,10 +314,26 @@ async fn announce_http(
         .ok_or_else(|| anyhow!("missing port"))?;
     let _ = resolve_target(host, port, public_only).await?;
 
+    match announce_http_with_port(parsed, info_hash, left, public_only, 0).await {
+        Ok(info) if !info.peers.is_empty() => Ok(info),
+        Ok(empty_info) => announce_http_with_port(parsed, info_hash, left, public_only, 1)
+            .await
+            .or(Ok(empty_info)),
+        Err(_) => announce_http_with_port(parsed, info_hash, left, public_only, 1).await,
+    }
+}
+
+async fn announce_http_with_port(
+    parsed: &Url,
+    info_hash: [u8; 20],
+    left: u64,
+    public_only: bool,
+    announced_port: u16,
+) -> Result<TrackerSwarmInfo> {
     let peer_id = random_peer_id();
     let sep = if parsed.query().is_some() { "&" } else { "?" };
     let full_url = format!(
-        "{parsed}{sep}info_hash={}&peer_id={}&port=0&uploaded=0&downloaded=0&left={left}&compact=1&numwant=50",
+        "{parsed}{sep}info_hash={}&peer_id={}&port={announced_port}&uploaded=0&downloaded=0&left={left}&compact=1&numwant=100",
         percent_encode_bytes(&info_hash),
         percent_encode_bytes(&peer_id),
     );
@@ -304,8 +351,8 @@ async fn announce_http(
         bail!("oversized tracker response");
     }
     let decoded = decode(&body)?;
-    if decoded.dict_get(b"failure reason").is_some() {
-        bail!("tracker rejected request");
+    if let Some(reason) = decoded.dict_get(b"failure reason").and_then(BValue::as_str_lossy) {
+        bail!("tracker rejected request: {reason}");
     }
     let seeders = decoded
         .dict_get(b"complete")
@@ -419,4 +466,53 @@ pub async fn resolve_magnet_via_http_cache(info_hash: [u8; 20]) -> Result<Torren
         }
     }
     Err(last_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn http_announce_retries_with_port_one_when_tracker_rejects_port_zero() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut seen_ports = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body: Vec<u8> = if req.contains("port=0") {
+                    seen_ports.push(0u16);
+                    b"d14:failure reason12:Missing porte".to_vec()
+                } else {
+                    seen_ports.push(1u16);
+                    let mut b = b"d8:completei5e10:incompletei2e5:peers6:".to_vec();
+                    b.extend_from_slice(&[93, 184, 216, 34, 0x1A, 0xE1]);
+                    b.push(b'e');
+                    b
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                sock.write_all(&body).await.unwrap();
+            }
+            seen_ports
+        });
+
+        let url = Url::parse(&format!("http://{addr}/ann")).unwrap();
+        let info = announce_http(&url, [0xAB; 20], 1024, false).await.unwrap();
+        let seen = server.await.unwrap();
+
+        assert_eq!(seen, vec![0, 1]);
+        assert_eq!(info.seeders, 5);
+        assert_eq!(info.peers.len(), 1);
+        assert_eq!(info.peers[0], SocketAddr::from(([93, 184, 216, 34], 6881)));
+    }
 }
