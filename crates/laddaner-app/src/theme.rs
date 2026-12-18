@@ -42,13 +42,18 @@ pub const ON_PRIMARY: u32 = 0x111111;
 pub const PRIMARY_CONTAINER: u32 = 0x2E2E2E;
 pub const ON_PRIMARY_CONTAINER: u32 = 0xF5F5F5;
 
+pub const ACCENT: u32 = 0x34D399;
+pub const ON_ACCENT: u32 = 0x052E1E;
+pub const ACCENT_SOFT: u32 = 0x132920;
+pub const ACCENT_MID: u32 = 0x1E5E47;
+
 pub const SECONDARY_CONTAINER: u32 = 0x262626;
 pub const ON_SECONDARY_CONTAINER: u32 = 0xF3F3F3;
 
-pub const TERTIARY: u32 = 0xA8A8A8;
+pub const TERTIARY: u32 = 0xF59E0B;
 pub const ON_TERTIARY: u32 = 0x111111;
 pub const TERTIARY_CONTAINER: u32 = 0x222222;
-pub const ON_TERTIARY_CONTAINER: u32 = 0xDCDCDC;
+pub const ON_TERTIARY_CONTAINER: u32 = 0xEAEAEA;
 
 pub const ERROR: u32 = 0xF2B8B5;
 pub const ERROR_CONTAINER: u32 = 0x3D2222;

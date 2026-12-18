@@ -55,40 +55,18 @@ pub fn category_avatar(cat: ReleaseCategory, box_size: Pixels, icon_size: Pixels
 }
 
 pub fn m3_switch(enabled: bool, on_primary_surface: bool) -> AnyElement {
-    let track_bg = if on_primary_surface {
-        if enabled {
-            theme::ON_PRIMARY
+    let (track_bg, thumb_bg, icon_col) = if enabled {
+        if on_primary_surface {
+            (theme::ON_ACCENT, theme::ACCENT, theme::ON_ACCENT)
         } else {
-            theme::CONTAINER_HIGHEST
+            (theme::ACCENT, theme::ON_ACCENT, theme::ACCENT)
         }
-    } else if enabled {
-        theme::PRIMARY
     } else {
-        theme::CONTAINER_HIGHEST
-    };
-
-    let thumb_bg = if on_primary_surface {
-        if enabled {
-            theme::PRIMARY
-        } else {
-            theme::ON_SURFACE_VARIANT
-        }
-    } else if enabled {
-        theme::ON_PRIMARY
-    } else {
-        theme::ON_SURFACE_VARIANT
-    };
-
-    let icon_col = if on_primary_surface {
-        if enabled {
-            theme::ON_PRIMARY
-        } else {
-            theme::SURFACE
-        }
-    } else if enabled {
-        theme::PRIMARY
-    } else {
-        theme::SURFACE
+        (
+            theme::CONTAINER_HIGHEST,
+            theme::ON_SURFACE_VARIANT,
+            theme::SURFACE,
+        )
     };
 
     div()
@@ -181,9 +159,9 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 };
 
                 let color = if kind == 3 {
-                    theme::hex(theme::PRIMARY)
+                    theme::hex(theme::ACCENT)
                 } else {
-                    theme::hex(theme::ON_SURFACE_MUTED)
+                    theme::hex(theme::ACCENT_MID)
                 };
                 window.paint_quad(fill(seg_bounds, color).corner_radii(px(7.)));
             }
@@ -272,10 +250,10 @@ pub fn pixel_velocity_wave(history: Vec<f64>, idle_mode: bool) -> AnyElement {
                 let area_grad = linear_gradient(
                     180.0,
                     linear_color_stop(
-                        theme::hsla(theme::PRIMARY, if idle_mode { 0.14 } else { 0.28 }),
+                        theme::hsla(theme::ACCENT, if idle_mode { 0.14 } else { 0.28 }),
                         0.0,
                     ),
-                    linear_color_stop(theme::hsla(theme::PRIMARY, 0.0), 1.0),
+                    linear_color_stop(theme::hsla(theme::ACCENT, 0.0), 1.0),
                 );
                 window.paint_path(area_path, area_grad);
             }
@@ -290,7 +268,7 @@ pub fn pixel_velocity_wave(history: Vec<f64>, idle_mode: bool) -> AnyElement {
             if let Ok(line_path) = line.build() {
                 window.paint_path(
                     line_path,
-                    theme::hsla(theme::PRIMARY, if idle_mode { 0.55 } else { 0.95 }),
+                    theme::hsla(theme::ACCENT, if idle_mode { 0.55 } else { 0.95 }),
                 );
             }
         },
