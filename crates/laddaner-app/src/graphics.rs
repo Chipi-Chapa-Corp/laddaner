@@ -142,7 +142,7 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 size: size(w, track_h),
             };
             window.paint_quad(
-                fill(track_bounds, theme::hex(theme::CONTAINER_HIGHEST)).corner_radii(px(7.)),
+                fill(track_bounds, theme::hex(theme::CONTAINER_HIGH)).corner_radii(px(7.)),
             );
 
             let n = ribbon.len();
@@ -183,7 +183,7 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 let color = if kind == 3 {
                     theme::hex(theme::PRIMARY)
                 } else {
-                    theme::hex(theme::PRIMARY_CONTAINER)
+                    theme::hex(theme::ON_SURFACE_MUTED)
                 };
                 window.paint_quad(fill(seg_bounds, color).corner_radii(px(7.)));
             }

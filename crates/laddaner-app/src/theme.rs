@@ -24,31 +24,31 @@ pub fn dialog_shadow() -> Vec<BoxShadow> {
     }]
 }
 
-pub const SURFACE_DIM: u32 = 0x101412;
-pub const SURFACE: u32 = 0x131815;
-pub const CONTAINER_LOW: u32 = 0x191F1B;
-pub const CONTAINER: u32 = 0x1E2521;
-pub const CONTAINER_HIGH: u32 = 0x27302B;
-pub const CONTAINER_HIGHEST: u32 = 0x313B35;
+pub const SURFACE_DIM: u32 = 0x0B0B0B;
+pub const SURFACE: u32 = 0x111111;
+pub const CONTAINER_LOW: u32 = 0x171717;
+pub const CONTAINER: u32 = 0x1C1C1C;
+pub const CONTAINER_HIGH: u32 = 0x252525;
+pub const CONTAINER_HIGHEST: u32 = 0x323232;
 
-pub const OUTLINE: u32 = 0x424E47;
+pub const OUTLINE: u32 = 0x4A4A4A;
 
-pub const ON_SURFACE: u32 = 0xE2E9E3;
-pub const ON_SURFACE_VARIANT: u32 = 0xB8C3BB;
-pub const ON_SURFACE_MUTED: u32 = 0x808D84;
+pub const ON_SURFACE: u32 = 0xF3F3F3;
+pub const ON_SURFACE_VARIANT: u32 = 0xB0B0B0;
+pub const ON_SURFACE_MUTED: u32 = 0x737373;
 
-pub const PRIMARY: u32 = 0x9BE5BE;
-pub const ON_PRIMARY: u32 = 0x063822;
-pub const PRIMARY_CONTAINER: u32 = 0x1B5138;
-pub const ON_PRIMARY_CONTAINER: u32 = 0xB7F5D3;
+pub const PRIMARY: u32 = 0xF2F2F2;
+pub const ON_PRIMARY: u32 = 0x111111;
+pub const PRIMARY_CONTAINER: u32 = 0x2E2E2E;
+pub const ON_PRIMARY_CONTAINER: u32 = 0xF5F5F5;
 
-pub const SECONDARY_CONTAINER: u32 = 0x2F4137;
-pub const ON_SECONDARY_CONTAINER: u32 = 0xD2E7DA;
+pub const SECONDARY_CONTAINER: u32 = 0x262626;
+pub const ON_SECONDARY_CONTAINER: u32 = 0xF3F3F3;
 
-pub const TERTIARY: u32 = 0xF5BF84;
-pub const ON_TERTIARY: u32 = 0x482904;
-pub const TERTIARY_CONTAINER: u32 = 0x623F17;
-pub const ON_TERTIARY_CONTAINER: u32 = 0xFFDCBA;
+pub const TERTIARY: u32 = 0xA8A8A8;
+pub const ON_TERTIARY: u32 = 0x111111;
+pub const TERTIARY_CONTAINER: u32 = 0x222222;
+pub const ON_TERTIARY_CONTAINER: u32 = 0xDCDCDC;
 
-pub const ERROR: u32 = 0xFFB4AB;
-pub const ERROR_CONTAINER: u32 = 0x692927;
+pub const ERROR: u32 = 0xF2B8B5;
+pub const ERROR_CONTAINER: u32 = 0x3D2222;

@@ -148,11 +148,11 @@ impl LaddanerApp {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme::hex(if dl_only {
-                                                theme::ON_PRIMARY
+                                            .text_color(if dl_only {
+                                                theme::hsla(theme::ON_PRIMARY, 0.72)
                                             } else {
-                                                theme::TERTIARY
-                                            }))
+                                                theme::hsla(theme::TERTIARY, 1.0)
+                                            })
                                             .child(if dl_only {
                                                 format!("{} out", format_bytes(out_bytes))
                                             } else {
