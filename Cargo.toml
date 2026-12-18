@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/laddaner-core",
+    "crates/laddaner-app",
+]
+default-members = ["crates/laddaner-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Chipi-Chapa-Corp/laddaner"
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+dirs = "6"
+encoding_rs = "0.8"
+gpui = { package = "gpui-pre", version = "=0.3.10" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "x11", "wayland"] }
+hex = "0.4"
+opener = "0.8"
+quick-xml = "0.37"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "gzip", "deflate"] }
+rfd = "0.17"
+scraper = "0.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+url = "2"
+
+[profile.dev]
+debug = "limited"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

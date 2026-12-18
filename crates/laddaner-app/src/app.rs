@@ -1,0 +1,795 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::*;
+use gpui::{Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div};
+use laddaner_core::{
+    Config, EngineSnapshot, MagnetLink, SearchResponse, SearchResult, SelfTestReport, SourceKind,
+    SpeedPreset, TorrentEngine, TorrentMeta, fetch_search_result_meta, fetch_torrent_over_http,
+    format_bytes, parse_release, resolve_magnet_via_http_cache, run_loopback_self_test,
+    scrape_seeders, search_all_sources, test_source_connection,
+};
+
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    Shelf,
+    Discover,
+    Sources,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    Seeders,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastTone {
+    Emerald,
+    Cyan,
+    Amber,
+    Rose,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastItem {
+    pub message: String,
+    pub tone: ToastTone,
+    pub created_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreflightState {
+    pub meta: TorrentMeta,
+    pub selected_files: HashSet<usize>,
+    pub sequential: bool,
+    pub seeders: Option<u32>,
+    pub scraping: bool,
+}
+
+pub struct SourceFieldSet {
+    pub url: Entity<TextField>,
+    pub secret: Entity<TextField>,
+    pub proxy: Entity<TextField>,
+}
+
+pub enum AsyncEvent {
+    SearchDone(SearchResponse),
+    PreflightReady {
+        meta: TorrentMeta,
+        initial_seeders: Option<u32>,
+    },
+    PreflightSeeders {
+        info_hash_hex: String,
+        seeders: u32,
+    },
+    PreflightFailed(String),
+    SourceTestDone {
+        source_id: String,
+        result: Result<String, String>,
+    },
+    SelfTestDone(Result<SelfTestReport, String>),
+    TorrentFilePicked(PathBuf),
+    FolderPicked(PathBuf),
+}
+
+pub struct LaddanerApp {
+    pub config: Config,
+    pub config_path: PathBuf,
+    pub engine: Arc<TorrentEngine>,
+    pub snapshot: EngineSnapshot,
+    pub tab: ActiveTab,
+    pub omni_input: Entity<TextField>,
+    pub expanded_files: HashSet<String>,
+    pub search_query: String,
+    pub search_loading: bool,
+    pub search_response: Option<SearchResponse>,
+    pub search_source_filter: Option<String>,
+    pub search_sort: SortOrder,
+    pub preflight: Option<PreflightState>,
+    pub preflight_loading: bool,
+    pub shield_open: bool,
+    pub self_test_running: bool,
+    pub self_test_report: Option<SelfTestReport>,
+    pub source_fields: HashMap<String, SourceFieldSet>,
+    pub source_test_status: HashMap<String, Result<String, String>>,
+    pub source_testing: HashSet<String>,
+    pub toasts: Vec<ToastItem>,
+    tx: Sender<AsyncEvent>,
+    rx: Receiver<AsyncEvent>,
+    root_focus: FocusHandle,
+}
+
+impl Focusable for LaddanerApp {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.root_focus.clone()
+    }
+}
+
+impl LaddanerApp {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config_path = Config::default_path();
+        let config = Config::load_or_create(&config_path).unwrap_or_default();
+        let engine = Arc::new(TorrentEngine::start(&config).expect("failed starting engine"));
+        let snapshot = engine.snapshot();
+
+        let omni_input = cx.new(|cx| {
+            TextField::new(
+                "Paste magnet, .torrent URL, or search RuTracker / NNM-Club…",
+                "",
+                false,
+                cx,
+            )
+        });
+
+        cx.subscribe(&omni_input, |this, _field, event: &TextFieldEvent, cx| {
+            let TextFieldEvent::Submit(value) = event;
+            this.handle_omni_submit(value.clone(), cx);
+        })
+        .detach();
+
+        let mut source_fields = HashMap::new();
+        for src in &config.sources {
+            let url = cx.new(|cx| TextField::new(src.kind.default_url(), src.base_url.clone(), false, cx));
+            let secret_placeholder = match src.kind {
+                SourceKind::Torznab => "Torznab API key",
+                SourceKind::RuTracker | SourceKind::NnmClub => "Session cookie (bb_session=…)",
+            };
+            let secret_initial = match src.kind {
+                SourceKind::Torznab => src.api_key.clone(),
+                SourceKind::RuTracker | SourceKind::NnmClub => src.cookie.clone(),
+            };
+            let secret = cx.new(|cx| TextField::new(secret_placeholder, secret_initial, true, cx));
+            let proxy = cx.new(|cx| {
+                TextField::new("Proxy (optional)", src.proxy_url.clone(), false, cx)
+            });
+            source_fields.insert(src.id.clone(), SourceFieldSet { url, secret, proxy });
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let root_focus = cx.focus_handle();
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(160))
+                    .await;
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        app.tick(cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            config,
+            config_path,
+            engine,
+            snapshot,
+            tab: ActiveTab::Shelf,
+            omni_input,
+            expanded_files: HashSet::new(),
+            search_query: String::new(),
+            search_loading: false,
+            search_response: None,
+            search_source_filter: None,
+            search_sort: SortOrder::Seeders,
+            preflight: None,
+            preflight_loading: false,
+            shield_open: false,
+            self_test_running: false,
+            self_test_report: None,
+            source_fields,
+            source_test_status: HashMap::new(),
+            source_testing: HashSet::new(),
+            toasts: Vec::new(),
+            tx,
+            rx,
+            root_focus,
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        while let Ok(event) = self.rx.try_recv() {
+            changed = true;
+            match event {
+                AsyncEvent::SearchDone(resp) => {
+                    self.search_loading = false;
+                    let total = resp.results.len();
+                    let errors = resp.outcomes.iter().filter(|o| o.error.is_some()).count();
+                    self.search_response = Some(resp);
+                    if total > 0 {
+                        self.push_toast(
+                            format!("Found {total} releases across connected sources"),
+                            ToastTone::Cyan,
+                        );
+                    } else if errors > 0 {
+                        self.push_toast(
+                            "No results yet — check source cookies or mirror in Sources".to_string(),
+                            ToastTone::Amber,
+                        );
+                    } else {
+                        self.push_toast("No matching releases found".to_string(), ToastTone::Amber);
+                    }
+                }
+                AsyncEvent::PreflightReady {
+                    meta,
+                    initial_seeders,
+                } => {
+                    self.preflight_loading = false;
+                    let selected: HashSet<usize> = if self.config.auto_uncheck_junk {
+                        meta.default_selected_files().into_iter().collect()
+                    } else {
+                        meta.files.iter().map(|f| f.index).collect()
+                    };
+                    let info_hash = meta.info_hash;
+                    let info_hash_hex = meta.info_hash_hex.clone();
+                    let trackers = meta.trackers.clone();
+                    let public_only = self.config.protection.public_peers_only;
+                    let scraping = initial_seeders.is_none();
+
+                    self.preflight = Some(PreflightState {
+                        meta,
+                        selected_files: selected,
+                        sequential: self.config.sequential_default,
+                        seeders: initial_seeders,
+                        scraping,
+                    });
+
+                    if scraping {
+                        let tx = self.tx.clone();
+                        self.engine.runtime().spawn(async move {
+                            let (seeders, _) = scrape_seeders(info_hash, &trackers, public_only).await;
+                            let _ = tx.send(AsyncEvent::PreflightSeeders {
+                                info_hash_hex,
+                                seeders,
+                            });
+                        });
+                    }
+                }
+                AsyncEvent::PreflightSeeders {
+                    info_hash_hex,
+                    seeders,
+                } => {
+                    if let Some(pf) = self.preflight.as_mut()
+                        && pf.meta.info_hash_hex == info_hash_hex
+                    {
+                        pf.seeders = Some(seeders);
+                        pf.scraping = false;
+                    }
+                }
+                AsyncEvent::PreflightFailed(msg) => {
+                    self.preflight_loading = false;
+                    self.push_toast(msg, ToastTone::Rose);
+                }
+                AsyncEvent::SourceTestDone { source_id, result } => {
+                    self.source_testing.remove(&source_id);
+                    match &result {
+                        Ok(msg) => self.push_toast(msg.clone(), ToastTone::Emerald),
+                        Err(err) => self.push_toast(err.clone(), ToastTone::Amber),
+                    }
+                    self.source_test_status.insert(source_id, result);
+                }
+                AsyncEvent::SelfTestDone(res) => {
+                    self.self_test_running = false;
+                    match res {
+                        Ok(report) => {
+                            let tone = if report.passed {
+                                ToastTone::Emerald
+                            } else {
+                                ToastTone::Rose
+                            };
+                            let msg = if report.passed {
+                                format!(
+                                    "0 B uploaded verified · {} downloaded · {} frames blocked ({}ms)",
+                                    format_bytes(report.downloaded_bytes),
+                                    report.blocked_piece_messages
+                                        + report.blocked_have_or_bitfield_messages
+                                        + report.blocked_unchoke_messages
+                                        + report.blocked_extended_or_unknown_messages
+                                        + report.opaque_connections_blocked,
+                                    report.duration_ms
+                                )
+                            } else {
+                                "Self-test failed — inspect boundary drawer".to_string()
+                            };
+                            self.self_test_report = Some(report);
+                            self.push_toast(msg, tone);
+                        }
+                        Err(err) => self.push_toast(format!("Self-test error: {err}"), ToastTone::Rose),
+                    }
+                }
+                AsyncEvent::TorrentFilePicked(path) => {
+                    self.load_local_torrent_file(path);
+                }
+                AsyncEvent::FolderPicked(dir) => {
+                    self.config.download_dir = dir.clone();
+                    self.save_config();
+                    self.push_toast(
+                        format!("Save folder → {}", dir.display()),
+                        ToastTone::Cyan,
+                    );
+                }
+            }
+        }
+
+        let prev_toasts = self.toasts.len();
+        self.toasts
+            .retain(|t| t.created_at.elapsed() < Duration::from_millis(3800));
+        if self.toasts.len() != prev_toasts {
+            changed = true;
+        }
+
+        let new_snap = self.engine.snapshot();
+        let has_active = !new_snap.torrents.is_empty()
+            || new_snap.total_speed_bps > 0.0
+            || self.snapshot.torrents.len() != new_snap.torrents.len()
+            || self.snapshot.boundary.download_only_active != new_snap.boundary.download_only_active;
+        self.snapshot = new_snap;
+
+        if changed || has_active {
+            cx.notify();
+        }
+    }
+
+    pub fn push_toast(&mut self, message: String, tone: ToastTone) {
+        self.toasts.push(ToastItem {
+            message,
+            tone,
+            created_at: Instant::now(),
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn save_config(&mut self) {
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.push_toast(format!("Config save failed: {err}"), ToastTone::Rose);
+        }
+    }
+
+    pub fn toggle_download_only(&mut self, cx: &mut Context<Self>) {
+        let next = !self.config.protection.download_only;
+        self.config.protection.set_download_only(next);
+        self.engine.set_protection(self.config.protection.clone());
+        self.save_config();
+        if next {
+            self.push_toast(
+                "Download-Only locked · 0 B upload enforced & saved".to_string(),
+                ToastTone::Emerald,
+            );
+        } else {
+            self.push_toast(
+                "Download-Only off · standard peer mode saved to config".to_string(),
+                ToastTone::Amber,
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn set_speed_preset(&mut self, preset: SpeedPreset, cx: &mut Context<Self>) {
+        self.config.speed_preset = preset;
+        self.engine.set_speed_preset(preset);
+        self.save_config();
+        self.push_toast(format!("Speed preset → {}", preset.label()), ToastTone::Cyan);
+        cx.notify();
+    }
+
+    pub fn handle_omni_submit(&mut self, raw: String, cx: &mut Context<Self>) {
+        let input = raw.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        if input.starts_with("magnet:") {
+            self.load_magnet(&input, cx);
+            return;
+        }
+        if (input.starts_with("http://") || input.starts_with("https://"))
+            && (input.contains(".torrent") || input.contains("dl.php") || input.contains("download.php"))
+        {
+            self.load_torrent_url(&input, cx);
+            return;
+        }
+        let path = PathBuf::from(&input);
+        if path.exists() && path.is_file() {
+            self.load_local_torrent_file(path);
+            cx.notify();
+            return;
+        }
+        self.run_search(input, cx);
+    }
+
+    pub fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.push_toast("Clipboard is empty".to_string(), ToastTone::Amber);
+            cx.notify();
+            return;
+        };
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.omni_input.update(cx, |field, cx| {
+            field.set_value(trimmed.clone(), cx);
+        });
+        self.handle_omni_submit(trimmed, cx);
+    }
+
+    pub fn pick_torrent_file(&mut self, cx: &mut Context<Self>) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Torrent files", &["torrent"])
+                .pick_file()
+            {
+                let _ = tx.send(AsyncEvent::TorrentFilePicked(path));
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
+        let current = self.config.download_dir.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if current.exists() {
+                dialog = dialog.set_directory(current);
+            }
+            if let Some(dir) = dialog.pick_folder() {
+                let _ = tx.send(AsyncEvent::FolderPicked(dir));
+            }
+        });
+        cx.notify();
+    }
+
+    fn load_local_torrent_file(&mut self, path: PathBuf) {
+        match std::fs::read(&path).and_then(|raw| {
+            TorrentMeta::from_bytes(&raw)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }) {
+            Ok(meta) => {
+                let _ = self.tx.send(AsyncEvent::PreflightReady {
+                    meta,
+                    initial_seeders: None,
+                });
+            }
+            Err(err) => {
+                self.push_toast(format!("Invalid .torrent: {err}"), ToastTone::Rose);
+            }
+        }
+    }
+
+    fn load_magnet(&mut self, magnet: &str, cx: &mut Context<Self>) {
+        let parsed = match MagnetLink::parse(magnet) {
+            Ok(m) => m,
+            Err(err) => {
+                self.push_toast(format!("Invalid magnet: {err}"), ToastTone::Rose);
+                cx.notify();
+                return;
+            }
+        };
+        self.preflight_loading = true;
+        self.push_toast(
+            "Resolving torrent metadata over HTTP (0 peer contact)…".to_string(),
+            ToastTone::Cyan,
+        );
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            match resolve_magnet_via_http_cache(parsed.info_hash).await {
+                Ok(mut meta) => {
+                    for tr in parsed.trackers {
+                        if !meta.trackers.iter().any(|existing| existing == &tr) {
+                            meta.trackers.push(tr);
+                        }
+                    }
+                    let _ = tx.send(AsyncEvent::PreflightReady {
+                        meta,
+                        initial_seeders: None,
+                    });
+                }
+                Err(_) => {
+                    let _ = tx.send(AsyncEvent::PreflightFailed(
+                        "Magnet isn't cached over HTTP — use Discover or a .torrent file under strict mode"
+                            .to_string(),
+                    ));
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn load_torrent_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.preflight_loading = true;
+        let url_owned = url.to_string();
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            match fetch_torrent_over_http(&url_owned, None, None, None).await {
+                Ok(meta) => {
+                    let _ = tx.send(AsyncEvent::PreflightReady {
+                        meta,
+                        initial_seeders: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncEvent::PreflightFailed(format!(
+                        "Could not fetch .torrent: {err}"
+                    )));
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.sync_source_fields_into_config(cx);
+        self.tab = ActiveTab::Discover;
+        self.search_query = trimmed.clone();
+        self.search_loading = true;
+        self.search_source_filter = None;
+
+        let sources = self.config.sources.clone();
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            let response = search_all_sources(&sources, &trimmed).await;
+            let _ = tx.send(AsyncEvent::SearchDone(response));
+        });
+        cx.notify();
+    }
+
+    pub fn inspect_search_result(&mut self, result: SearchResult, cx: &mut Context<Self>) {
+        self.sync_source_fields_into_config(cx);
+        let source = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == result.source_id)
+            .cloned();
+        let seeders = Some(result.seeders);
+        self.preflight_loading = true;
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            match fetch_search_result_meta(source.as_ref(), &result).await {
+                Ok(meta) => {
+                    let _ = tx.send(AsyncEvent::PreflightReady {
+                        meta,
+                        initial_seeders: seeders,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(AsyncEvent::PreflightFailed(format!(
+                        "Could not fetch .torrent from {}: {err}",
+                        result.source_name
+                    )));
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_preflight(&mut self, cx: &mut Context<Self>) {
+        let Some(pf) = self.preflight.take() else {
+            return;
+        };
+        let mut selected: Vec<usize> = pf.selected_files.into_iter().collect();
+        selected.sort_unstable();
+        if selected.is_empty() {
+            selected = pf.meta.default_selected_files();
+        }
+        let clean = parse_release(&pf.meta.name).clean_title;
+        let save_dir = self.config.download_dir.clone();
+        match self
+            .engine
+            .add_torrent(pf.meta, save_dir, selected, pf.sequential)
+        {
+            Ok(_) => {
+                self.tab = ActiveTab::Shelf;
+                let suffix = if self.config.protection.download_only {
+                    " · 0 B upload"
+                } else {
+                    ""
+                };
+                self.push_toast(format!("Pulling {clean}{suffix}"), ToastTone::Emerald);
+            }
+            Err(err) => {
+                self.push_toast(err.to_string(), ToastTone::Amber);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn start_live_demo(&mut self, cx: &mut Context<Self>) {
+        let demo_dir = Config::data_dir().join("demo");
+        match self.engine.start_loopback_demo(demo_dir) {
+            Ok(_) => {
+                self.tab = ActiveTab::Shelf;
+                self.push_toast(
+                    "Live loopback torrent started · 0 B upload verified".to_string(),
+                    ToastTone::Emerald,
+                );
+            }
+            Err(err) => {
+                self.push_toast(err.to_string(), ToastTone::Amber);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn trigger_self_test(&mut self, cx: &mut Context<Self>) {
+        if self.self_test_running {
+            return;
+        }
+        self.self_test_running = true;
+        self.shield_open = true;
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            let res = run_loopback_self_test().await.map_err(|e| e.to_string());
+            let _ = tx.send(AsyncEvent::SelfTestDone(res));
+        });
+        cx.notify();
+    }
+
+    pub fn sync_source_fields_into_config(&mut self, cx: &gpui::App) {
+        for src in &mut self.config.sources {
+            if let Some(fields) = self.source_fields.get(&src.id) {
+                src.base_url = fields.url.read(cx).value().trim().to_string();
+                let secret = fields.secret.read(cx).value().trim().to_string();
+                match src.kind {
+                    SourceKind::Torznab => src.api_key = secret,
+                    SourceKind::RuTracker | SourceKind::NnmClub => src.cookie = secret,
+                }
+                src.proxy_url = fields.proxy.read(cx).value().trim().to_string();
+            }
+        }
+    }
+
+    pub fn save_sources(&mut self, cx: &mut Context<Self>) {
+        self.sync_source_fields_into_config(cx);
+        self.save_config();
+        self.push_toast("Sources saved to config.toml".to_string(), ToastTone::Emerald);
+        cx.notify();
+    }
+
+    pub fn toggle_source_enabled(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        self.sync_source_fields_into_config(cx);
+        if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
+            src.enabled = !src.enabled;
+            let state = if src.enabled { "enabled" } else { "paused" };
+            let name = src.name.clone();
+            self.save_config();
+            self.push_toast(format!("{name} {state}"), ToastTone::Cyan);
+        }
+        cx.notify();
+    }
+
+    pub fn test_source(&mut self, source_id: String, cx: &mut Context<Self>) {
+        self.sync_source_fields_into_config(cx);
+        self.save_config();
+        let Some(src) = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.source_testing.insert(source_id.clone());
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            let res = test_source_connection(&src).await.map_err(|e| e.to_string());
+            let _ = tx.send(AsyncEvent::SourceTestDone {
+                source_id,
+                result: res,
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn open_path(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        if let Err(err) = opener::open(path) {
+            self.push_toast(format!("Could not open {}: {err}", path.display()), ToastTone::Amber);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_expanded_files(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.expanded_files.remove(id) {
+            self.expanded_files.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn on_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &event.keystroke;
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        if ks.key == "escape" {
+            if self.preflight.is_some() {
+                self.preflight = None;
+                cx.notify();
+            } else if self.shield_open {
+                self.shield_open = false;
+                cx.notify();
+            }
+        } else if ctrl && ks.key == "k" {
+            let handle = self.omni_input.focus_handle(cx);
+            window.focus(&handle, cx);
+        } else if ctrl && ks.key == "v" && !self.omni_input.focus_handle(cx).is_focused(window) {
+            self.paste_from_clipboard(cx);
+        }
+    }
+}
+
+impl Render for LaddanerApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dl_only = self.config.protection.download_only;
+
+        div()
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(Self::on_root_key_down))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::hex(theme::BG_CANVAS))
+            .text_color(theme::hex(theme::TEXT_PRIMARY))
+            .child(
+                div()
+                    .w_full()
+                    .h(gpui::px(2.))
+                    .bg(if dl_only {
+                        theme::hex(theme::EMERALD)
+                    } else {
+                        theme::hex(theme::AMBER)
+                    }),
+            )
+            .child(self.render_header(cx))
+            .child(self.render_omni_bar(window, cx))
+            .child(
+                div()
+                    .id("main-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .pb_6()
+                    .child(match self.tab {
+                        ActiveTab::Shelf => self.render_shelf(cx).into_any_element(),
+                        ActiveTab::Discover => self.render_discover(cx).into_any_element(),
+                        ActiveTab::Sources => self.render_sources(cx).into_any_element(),
+                    }),
+            )
+            .child(self.render_footer(cx))
+            .when(self.shield_open, |root| {
+                root.child(self.render_shield_drawer(cx))
+            })
+            .when(self.preflight.is_some(), |root| {
+                root.child(self.render_preflight_modal(cx))
+            })
+            .when(!self.toasts.is_empty(), |root| {
+                root.child(self.render_toasts())
+            })
+    }
+}

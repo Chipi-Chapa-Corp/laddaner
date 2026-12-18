@@ -1,0 +1,660 @@
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use encoding_rs::WINDOWS_1251;
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::bencode::TorrentMeta;
+use crate::config::{SourceConfig, SourceKind};
+use crate::release::{ParsedRelease, parse_release};
+use crate::tracker::fetch_torrent_over_http;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub source_kind: SourceKind,
+    pub raw_title: String,
+    pub parsed: ParsedRelease,
+    pub size_bytes: u64,
+    pub seeders: u32,
+    pub leechers: u32,
+    pub download_url: Option<String>,
+    pub magnet_url: Option<String>,
+    pub details_url: Option<String>,
+    pub category_label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SourceSearchOutcome {
+    pub source_id: String,
+    pub source_name: String,
+    pub results: Vec<SearchResult>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchResponse {
+    pub results: Vec<SearchResult>,
+    pub outcomes: Vec<SourceSearchOutcome>,
+}
+
+fn build_client(source: &SourceConfig, timeout_secs: u64) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0");
+    if !source.proxy_url.trim().is_empty() {
+        builder = builder.proxy(reqwest::Proxy::all(source.proxy_url.trim())?);
+    }
+    Ok(builder.build()?)
+}
+
+pub async fn search_all_sources(sources: &[SourceConfig], query: &str) -> SearchResponse {
+    let enabled: Vec<SourceConfig> = sources.iter().filter(|s| s.enabled).cloned().collect();
+    let query_owned = query.trim().to_string();
+
+    let mut handles = Vec::with_capacity(enabled.len());
+    for source in enabled {
+        let q = query_owned.clone();
+        handles.push(tokio::spawn(async move {
+            match search_source(&source, &q).await {
+                Ok(results) => SourceSearchOutcome {
+                    source_id: source.id,
+                    source_name: source.name,
+                    results,
+                    error: None,
+                },
+                Err(err) => SourceSearchOutcome {
+                    source_id: source.id,
+                    source_name: source.name,
+                    results: Vec::new(),
+                    error: Some(err.to_string()),
+                },
+            }
+        }));
+    }
+
+    let mut all_results = Vec::new();
+    let mut outcomes = Vec::new();
+    for handle in handles {
+        if let Ok(outcome) = handle.await {
+            all_results.extend(outcome.results.clone());
+            outcomes.push(outcome);
+        }
+    }
+
+    all_results.sort_by(|a, b| b.seeders.cmp(&a.seeders).then(b.size_bytes.cmp(&a.size_bytes)));
+
+    SearchResponse {
+        results: all_results,
+        outcomes,
+    }
+}
+
+pub async fn test_source_connection(source: &SourceConfig) -> Result<String> {
+    let client = build_client(source, 8)?;
+    let base = source.base_url.trim().trim_end_matches('/');
+    match source.kind {
+        SourceKind::RuTracker => {
+            let url = format!("{base}/forum/tracker.php?nm=ubuntu");
+            let mut req = client.get(&url);
+            if !source.cookie.trim().is_empty() {
+                req = req.header("Cookie", source.cookie.trim());
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            let raw = resp.bytes().await?;
+            let (html, _, _) = WINDOWS_1251.decode(&raw);
+            if !status.is_success() {
+                bail!("HTTP {status}");
+            }
+            if html.contains("login.php") && !html.contains("tor-tbl") {
+                bail!("Reachable, but needs RuTracker session cookie");
+            }
+            Ok("Connected · RuTracker ready".to_string())
+        }
+        SourceKind::NnmClub => {
+            let url = format!("{base}/forum/tracker.php?nm=ubuntu");
+            let mut req = client.get(&url);
+            if !source.cookie.trim().is_empty() {
+                req = req.header("Cookie", source.cookie.trim());
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            let raw = resp.bytes().await?;
+            let (html, _, _) = WINDOWS_1251.decode(&raw);
+            if !status.is_success() {
+                bail!("HTTP {status}");
+            }
+            if !html.contains("forumline") && html.contains("login.php") {
+                bail!("Reachable, but needs NNM-Club cookie");
+            }
+            Ok("Connected · NNM-Club ready".to_string())
+        }
+        SourceKind::Torznab => {
+            let mut url = Url::parse(base)?;
+            url.query_pairs_mut()
+                .append_pair("t", "caps")
+                .append_pair("apikey", source.api_key.trim());
+            let resp = client.get(url).send().await?;
+            if !resp.status().is_success() {
+                bail!("HTTP {}", resp.status());
+            }
+            let body = resp.text().await?;
+            if body.contains("<caps") || body.contains("<searching") {
+                Ok("Connected · Torznab indexer ready".to_string())
+            } else {
+                bail!("Unexpected response (check Torznab URL & API key)")
+            }
+        }
+    }
+}
+
+pub async fn fetch_search_result_meta(
+    source: Option<&SourceConfig>,
+    result: &SearchResult,
+) -> Result<TorrentMeta> {
+    if let Some(url) = result.download_url.as_deref() {
+        let cookie = source.map(|s| s.cookie.as_str());
+        let proxy = source.map(|s| s.proxy_url.as_str());
+        return fetch_torrent_over_http(url, None, cookie, proxy).await;
+    }
+    if let Some(magnet) = result.magnet_url.as_deref() {
+        let parsed = crate::bencode::MagnetLink::parse(magnet)?;
+        return crate::tracker::resolve_magnet_via_http_cache(parsed.info_hash).await;
+    }
+    bail!("result has no downloadable .torrent or magnet")
+}
+
+async fn search_source(source: &SourceConfig, query: &str) -> Result<Vec<SearchResult>> {
+    let client = build_client(source, 12)?;
+    match source.kind {
+        SourceKind::RuTracker => search_rutracker(&client, source, query).await,
+        SourceKind::NnmClub => search_nnmclub(&client, source, query).await,
+        SourceKind::Torznab => search_torznab(&client, source, query).await,
+    }
+}
+
+async fn search_rutracker(
+    client: &reqwest::Client,
+    source: &SourceConfig,
+    query: &str,
+) -> Result<Vec<SearchResult>> {
+    let base = source.base_url.trim().trim_end_matches('/');
+    let mut url = Url::parse(&format!("{base}/forum/tracker.php"))?;
+    url.query_pairs_mut().append_pair("nm", query);
+    let mut req = client.get(url);
+    if !source.cookie.trim().is_empty() {
+        req = req.header("Cookie", source.cookie.trim());
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        bail!("RuTracker HTTP {}", resp.status());
+    }
+    let raw = resp.bytes().await?;
+    let (decoded, _, _) = WINDOWS_1251.decode(&raw);
+    if decoded.contains("login.php") && !decoded.contains("tor-tbl") {
+        bail!("RuTracker needs session cookie in Sources");
+    }
+    Ok(parse_rutracker_html(&decoded, source))
+}
+
+async fn search_nnmclub(
+    client: &reqwest::Client,
+    source: &SourceConfig,
+    query: &str,
+) -> Result<Vec<SearchResult>> {
+    let base = source.base_url.trim().trim_end_matches('/');
+    let mut url = Url::parse(&format!("{base}/forum/tracker.php"))?;
+    url.query_pairs_mut().append_pair("nm", query);
+    let mut req = client.get(url);
+    if !source.cookie.trim().is_empty() {
+        req = req.header("Cookie", source.cookie.trim());
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        bail!("NNM-Club HTTP {}", resp.status());
+    }
+    let raw = resp.bytes().await?;
+    let (decoded, _, _) = WINDOWS_1251.decode(&raw);
+    Ok(parse_nnmclub_html(&decoded, source))
+}
+
+async fn search_torznab(
+    client: &reqwest::Client,
+    source: &SourceConfig,
+    query: &str,
+) -> Result<Vec<SearchResult>> {
+    let mut url = Url::parse(source.base_url.trim())?;
+    url.query_pairs_mut()
+        .append_pair("t", "search")
+        .append_pair("q", query);
+    if !source.api_key.trim().is_empty() {
+        url.query_pairs_mut()
+            .append_pair("apikey", source.api_key.trim());
+    }
+    let resp = client.get(url).send().await?;
+    if !resp.status().is_success() {
+        bail!("Torznab HTTP {}", resp.status());
+    }
+    let xml = resp.text().await?;
+    Ok(parse_torznab_xml(&xml, source))
+}
+
+pub fn parse_rutracker_html(html: &str, source: &SourceConfig) -> Vec<SearchResult> {
+    let doc = Html::parse_document(html);
+    let row_sel = Selector::parse("tr.tCenter.hl-tr").unwrap();
+    let title_sel = Selector::parse("a.tLink").unwrap();
+    let dl_sel = Selector::parse("a.tr-dl").unwrap();
+    let seed_sel = Selector::parse("b.seedmed, td.seedmed").unwrap();
+    let leech_sel = Selector::parse("td.leechmed").unwrap();
+    let forum_sel = Selector::parse("a.gen.f").unwrap();
+
+    let base = source.base_url.trim().trim_end_matches('/');
+    let mut out = Vec::new();
+
+    for (idx, row) in doc.select(&row_sel).enumerate().take(60) {
+        let Some(title_el) = row.select(&title_sel).next() else {
+            continue;
+        };
+        let raw_title = collect_text(&title_el);
+        if raw_title.is_empty() {
+            continue;
+        }
+        let topic_href = title_el.value().attr("href").unwrap_or_default();
+        let details_url = absolutize_forum_url(base, topic_href);
+        let dl_el = row.select(&dl_sel).next();
+        let download_url = dl_el
+            .and_then(|el| el.value().attr("href"))
+            .and_then(|href| absolutize_forum_url(base, href))
+            .or_else(|| {
+                topic_href
+                    .split("t=")
+                    .nth(1)
+                    .map(|tid| format!("{base}/forum/dl.php?t={tid}"))
+            });
+
+        let size_bytes = row
+            .select(&Selector::parse("td.tor-size").unwrap())
+            .next()
+            .and_then(|td| td.value().attr("data-ts_text"))
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| dl_el.map(|el| parse_human_size(&collect_text(&el))))
+            .unwrap_or(0);
+
+        let seeders = row
+            .select(&seed_sel)
+            .next()
+            .and_then(|el| collect_text(&el).parse::<u32>().ok())
+            .unwrap_or(0);
+        let leechers = row
+            .select(&leech_sel)
+            .next()
+            .and_then(|el| collect_text(&el).parse::<u32>().ok())
+            .unwrap_or(0);
+        let category_label = row
+            .select(&forum_sel)
+            .next()
+            .map(|el| collect_text(&el))
+            .unwrap_or_else(|| "RuTracker".to_string());
+
+        let parsed = parse_release(&raw_title);
+        out.push(SearchResult {
+            id: format!("rt-{idx}-{raw_title}"),
+            source_id: source.id.clone(),
+            source_name: source.name.clone(),
+            source_kind: source.kind,
+            raw_title,
+            parsed,
+            size_bytes,
+            seeders,
+            leechers,
+            download_url,
+            magnet_url: None,
+            details_url,
+            category_label,
+        });
+    }
+    out
+}
+
+pub fn parse_nnmclub_html(html: &str, source: &SourceConfig) -> Vec<SearchResult> {
+    let doc = Html::parse_document(html);
+    let row_sel = Selector::parse("table.forumline.tablesorter tbody tr").unwrap();
+    let title_sel = Selector::parse("a.genmed, a.topictitle").unwrap();
+    let dl_sel = Selector::parse("a[href*='download.php']").unwrap();
+    let seed_sel = Selector::parse("td.seedmed b, b.seedmed").unwrap();
+    let leech_sel = Selector::parse("td.leechmed b, b.leechmed").unwrap();
+    let td_sel = Selector::parse("td").unwrap();
+
+    let base = source.base_url.trim().trim_end_matches('/');
+    let mut out = Vec::new();
+
+    for (idx, row) in doc.select(&row_sel).enumerate().take(60) {
+        let Some(title_el) = row.select(&title_sel).next() else {
+            continue;
+        };
+        let raw_title = collect_text(&title_el);
+        if raw_title.is_empty() {
+            continue;
+        }
+        let details_url = title_el
+            .value()
+            .attr("href")
+            .and_then(|href| absolutize_forum_url(base, href));
+        let download_url = row
+            .select(&dl_sel)
+            .next()
+            .and_then(|el| el.value().attr("href"))
+            .and_then(|href| absolutize_forum_url(base, href));
+
+        let tds: Vec<_> = row.select(&td_sel).collect();
+        let size_bytes = tds
+            .get(5)
+            .map(|td| parse_human_size(&collect_text(td)))
+            .unwrap_or(0);
+        let seeders = row
+            .select(&seed_sel)
+            .next()
+            .and_then(|el| collect_text(&el).parse::<u32>().ok())
+            .unwrap_or(0);
+        let leechers = row
+            .select(&leech_sel)
+            .next()
+            .and_then(|el| collect_text(&el).parse::<u32>().ok())
+            .unwrap_or(0);
+        let category_label = tds
+            .get(1)
+            .map(|td| collect_text(td))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "NNM-Club".to_string());
+
+        let parsed = parse_release(&raw_title);
+        out.push(SearchResult {
+            id: format!("nnm-{idx}-{raw_title}"),
+            source_id: source.id.clone(),
+            source_name: source.name.clone(),
+            source_kind: source.kind,
+            raw_title,
+            parsed,
+            size_bytes,
+            seeders,
+            leechers,
+            download_url,
+            magnet_url: None,
+            details_url,
+            category_label,
+        });
+    }
+    out
+}
+
+pub fn parse_torznab_xml(xml: &str, source: &SourceConfig) -> Vec<SearchResult> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+
+    let mut out = Vec::new();
+    let mut in_item = false;
+    let mut current_tag = String::new();
+    let mut title = String::new();
+    let mut link = String::new();
+    let mut magnet = String::new();
+    let mut comments = String::new();
+    let mut size_bytes = 0u64;
+    let mut seeders = 0u32;
+    let mut peers = 0u32;
+    let mut category = String::new();
+    let mut idx = 0usize;
+
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if name == "item" {
+                    in_item = true;
+                    title.clear();
+                    link.clear();
+                    magnet.clear();
+                    comments.clear();
+                    size_bytes = 0;
+                    seeders = 0;
+                    peers = 0;
+                    category.clear();
+                } else if in_item {
+                    current_tag = name;
+                    if current_tag.ends_with("attr") {
+                        apply_torznab_attr(&e, &mut seeders, &mut peers, &mut size_bytes, &mut magnet);
+                    } else if current_tag == "enclosure" {
+                        apply_enclosure_attr(&e, &mut link, &mut size_bytes);
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) if in_item => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if name.ends_with("attr") {
+                    apply_torznab_attr(&e, &mut seeders, &mut peers, &mut size_bytes, &mut magnet);
+                } else if name == "enclosure" {
+                    apply_enclosure_attr(&e, &mut link, &mut size_bytes);
+                }
+            }
+            Ok(Event::Text(e)) if in_item => {
+                let text = e.unescape().map(|s| s.into_owned()).unwrap_or_default();
+                match current_tag.as_str() {
+                    "title" => title = text,
+                    "link" => {
+                        if text.starts_with("magnet:") {
+                            magnet = text;
+                        } else if link.is_empty() {
+                            link = text;
+                        }
+                    }
+                    "comments" => comments = text,
+                    "size" => {
+                        if let Ok(v) = text.parse::<u64>() {
+                            size_bytes = v;
+                        }
+                    }
+                    "category" if category.is_empty() => category = text,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if name == "item" && in_item {
+                    in_item = false;
+                    if !title.is_empty() {
+                        let parsed = parse_release(&title);
+                        let leechers = peers.saturating_sub(seeders);
+                        out.push(SearchResult {
+                            id: format!("tz-{idx}-{title}"),
+                            source_id: source.id.clone(),
+                            source_name: source.name.clone(),
+                            source_kind: source.kind,
+                            raw_title: title.clone(),
+                            parsed,
+                            size_bytes,
+                            seeders,
+                            leechers,
+                            download_url: (!link.is_empty()).then(|| link.clone()),
+                            magnet_url: (!magnet.is_empty()).then(|| magnet.clone()),
+                            details_url: (!comments.is_empty()).then(|| comments.clone()),
+                            category_label: if category.is_empty() {
+                                source.name.clone()
+                            } else {
+                                category.clone()
+                            },
+                        });
+                        idx += 1;
+                    }
+                }
+                current_tag.clear();
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn apply_torznab_attr(
+    e: &quick_xml::events::BytesStart<'_>,
+    seeders: &mut u32,
+    peers: &mut u32,
+    size_bytes: &mut u64,
+    magnet: &mut String,
+) {
+    let mut name = String::new();
+    let mut value = String::new();
+    for attr in e.attributes().flatten() {
+        let k = String::from_utf8_lossy(attr.key.as_ref());
+        let v = String::from_utf8_lossy(&attr.value);
+        if k == "name" {
+            name = v.into_owned();
+        } else if k == "value" {
+            value = v.into_owned();
+        }
+    }
+    match name.as_str() {
+        "seeders" => {
+            if let Ok(v) = value.parse::<u32>() {
+                *seeders = v;
+            }
+        }
+        "peers" => {
+            if let Ok(v) = value.parse::<u32>() {
+                *peers = v;
+            }
+        }
+        "size" => {
+            if let Ok(v) = value.parse::<u64>() {
+                *size_bytes = v;
+            }
+        }
+        "magneturl" if !value.is_empty() => *magnet = value,
+        _ => {}
+    }
+}
+
+fn apply_enclosure_attr(
+    e: &quick_xml::events::BytesStart<'_>,
+    link: &mut String,
+    size_bytes: &mut u64,
+) {
+    for attr in e.attributes().flatten() {
+        let k = String::from_utf8_lossy(attr.key.as_ref());
+        let v = String::from_utf8_lossy(&attr.value);
+        if k == "url" && link.is_empty() {
+            *link = v.into_owned();
+        } else if k == "length"
+            && *size_bytes == 0
+            && let Ok(n) = v.parse::<u64>()
+        {
+            *size_bytes = n;
+        }
+    }
+}
+
+fn collect_text(el: &scraper::ElementRef<'_>) -> String {
+    el.text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn absolutize_forum_url(base: &str, href: &str) -> Option<String> {
+    let trimmed = href.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.starts_with('/') {
+        return Some(format!("{base}{trimmed}"));
+    }
+    Some(format!("{base}/forum/{trimmed}"))
+}
+
+pub fn parse_human_size(text: &str) -> u64 {
+    let cleaned = text.replace('\u{a0}', " ").replace(',', ".");
+    let mut number: Option<f64> = None;
+    let mut unit = String::new();
+    for part in cleaned.split_whitespace() {
+        if number.is_none() {
+            if let Ok(v) = part.parse::<f64>() {
+                number = Some(v);
+            }
+        } else {
+            unit = part.to_ascii_lowercase();
+            break;
+        }
+    }
+    let Some(val) = number else {
+        return 0;
+    };
+    let mult: f64 = match unit.as_str() {
+        "tb" | "tib" | "тб" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "gb" | "gib" | "гб" => 1024.0 * 1024.0 * 1024.0,
+        "mb" | "mib" | "мб" => 1024.0 * 1024.0,
+        "kb" | "kib" | "кб" => 1024.0,
+        _ => 1.0,
+    };
+    (val * mult) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rutracker_and_torznab_results() {
+        let rt_source = SourceConfig::default_sources()[0].clone();
+        let html = r#"
+            <table id="tor-tbl">
+              <tr class="tCenter hl-tr">
+                <td><a class="gen f">UHD Video</a></td>
+                <td><a class="tLink" href="viewtopic.php?t=654321">Interstellar.2014.2160p.UHD.BluRay.HDR10.mkv</a></td>
+                <td class="tor-size" data-ts_text="52428800000"><a class="tr-dl" href="dl.php?t=654321">48.83 GB</a></td>
+                <td><b class="seedmed">142</b></td>
+                <td class="leechmed">18</td>
+              </tr>
+            </table>
+        "#;
+        let parsed = parse_rutracker_html(html, &rt_source);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].seeders, 142);
+        assert_eq!(parsed[0].size_bytes, 52_428_800_000);
+        assert_eq!(
+            parsed[0].download_url.as_deref(),
+            Some("https://rutracker.org/forum/dl.php?t=654321")
+        );
+        assert_eq!(parsed[0].parsed.resolution.as_deref(), Some("2160p"));
+
+        let tz_source = SourceConfig::default_sources()[2].clone();
+        let xml = r#"
+            <rss><channel>
+              <item>
+                <title>Fedora.Workstation.45.x86_64.ISO</title>
+                <link>http://127.0.0.1:9696/download/1.torrent</link>
+                <size>2400000000</size>
+                <torznab:attr name="seeders" value="88" />
+                <torznab:attr name="peers" value="94" />
+              </item>
+            </channel></rss>
+        "#;
+        let tz = parse_torznab_xml(xml, &tz_source);
+        assert_eq!(tz.len(), 1);
+        assert_eq!(tz[0].seeders, 88);
+        assert_eq!(tz[0].leechers, 6);
+        assert_eq!(tz[0].size_bytes, 2_400_000_000);
+    }
+}

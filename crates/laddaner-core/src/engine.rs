@@ -1,0 +1,1352 @@
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{Notify, RwLock};
+use tokio::time::{sleep, timeout};
+
+use crate::bencode::{TorrentFile, TorrentMeta};
+use crate::boundary::{
+    BT_PROTOCOL, BoundaryCounters, BoundarySnapshot, MAX_BT_MESSAGE_LEN, OutboundControl,
+    build_outbound_handshake, filter_outbound_message, random_peer_id, sanitize_outbound_handshake,
+};
+use crate::config::{Config, ProtectionConfig, SpeedPreset};
+use crate::release::{ParsedRelease, parse_release};
+use crate::scheduling::{PeerActivity, PeerKey, idle_peers, next_peers};
+use crate::tracker::{discover_peers, is_global_ip};
+
+const BLOCK_SIZE: u32 = 16_384;
+const MAX_INFLIGHT_BLOCKS_PER_PEER: usize = 16;
+const RIBBON_BUCKETS: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TorrentStatus {
+    Connecting,
+    Downloading,
+    Paused,
+    Completed,
+    Stalled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentSnapshot {
+    pub id: String,
+    pub info_hash_hex: String,
+    pub raw_name: String,
+    pub parsed: ParsedRelease,
+    pub status: TorrentStatus,
+    pub status_detail: String,
+    pub total_bytes: u64,
+    pub selected_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub progress: f32,
+    pub speed_bps: f64,
+    pub active_peers: usize,
+    pub known_peers: usize,
+    pub seeders: u32,
+    pub sequential: bool,
+    pub piece_count: usize,
+    pub completed_pieces: usize,
+    pub ribbon: Vec<u8>,
+    pub files: Vec<FileEntrySnapshot>,
+    pub save_dir: PathBuf,
+    pub primary_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileEntrySnapshot {
+    pub index: usize,
+    pub display_path: String,
+    pub length: u64,
+    pub selected: bool,
+    pub is_junk: bool,
+    pub is_media: bool,
+    pub progress: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EngineSnapshot {
+    pub torrents: Vec<TorrentSnapshot>,
+    pub total_speed_bps: f64,
+    pub speed_history_bps: Vec<f64>,
+    pub boundary: BoundarySnapshot,
+    pub speed_preset: SpeedPreset,
+}
+
+struct PieceBuffer {
+    data: Vec<u8>,
+    received_blocks: Vec<bool>,
+    requested_blocks: Vec<Option<Instant>>,
+}
+
+impl PieceBuffer {
+    fn new(size: usize) -> Self {
+        let blocks = size.div_ceil(BLOCK_SIZE as usize);
+        Self {
+            data: vec![0u8; size],
+            received_blocks: vec![false; blocks],
+            requested_blocks: vec![None; blocks],
+        }
+    }
+
+    fn all_received(&self) -> bool {
+        self.received_blocks.iter().all(|&b| b)
+    }
+}
+
+struct ActiveTorrent {
+    meta: TorrentMeta,
+    parsed: ParsedRelease,
+    save_dir: PathBuf,
+    selected_files: HashSet<usize>,
+    needed_pieces: Vec<bool>,
+    completed_pieces: Vec<bool>,
+    in_progress: HashMap<usize, PieceBuffer>,
+    sequential: bool,
+    paused: bool,
+    status: TorrentStatus,
+    status_detail: String,
+    seeders: u32,
+    known_peers: Vec<SocketAddr>,
+    active_peers: HashSet<SocketAddr>,
+    peer_states: HashMap<PeerKey, PeerActivity>,
+    peer_attempts: HashMap<PeerKey, Instant>,
+    bytes_this_window: u64,
+    speed_bps: f64,
+    last_speed_tick: Instant,
+    last_tracker_refresh: Option<Instant>,
+    allow_loopback_peers: bool,
+}
+
+impl ActiveTorrent {
+    fn new(
+        meta: TorrentMeta,
+        save_dir: PathBuf,
+        selected_files: Vec<usize>,
+        sequential: bool,
+        allow_loopback_peers: bool,
+    ) -> Self {
+        let parsed = parse_release(&meta.name);
+        let selected_set: HashSet<usize> = selected_files.iter().copied().collect();
+        let needed_pieces = meta.pieces_for_files(&selected_files);
+        let piece_count = meta.piece_count();
+        Self {
+            meta,
+            parsed,
+            save_dir,
+            selected_files: selected_set,
+            needed_pieces,
+            completed_pieces: vec![false; piece_count],
+            in_progress: HashMap::new(),
+            sequential,
+            paused: false,
+            status: TorrentStatus::Connecting,
+            status_detail: "Finding seeders…".to_string(),
+            seeders: 0,
+            known_peers: Vec::new(),
+            active_peers: HashSet::new(),
+            peer_states: HashMap::new(),
+            peer_attempts: HashMap::new(),
+            bytes_this_window: 0,
+            speed_bps: 0.0,
+            last_speed_tick: Instant::now(),
+            last_tracker_refresh: None,
+            allow_loopback_peers,
+        }
+    }
+
+    fn selected_bytes(&self) -> u64 {
+        self.meta
+            .files
+            .iter()
+            .filter(|f| self.selected_files.contains(&f.index))
+            .map(|f| f.length)
+            .sum()
+    }
+
+    fn downloaded_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for (idx, &done) in self.completed_pieces.iter().enumerate() {
+            if !self.needed_pieces.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            if done {
+                total += self.meta.piece_size(idx);
+            } else if let Some(buf) = self.in_progress.get(&idx) {
+                let piece_len = buf.data.len() as u64;
+                let received: u64 = buf
+                    .received_blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &ok)| ok)
+                    .map(|(bi, _)| {
+                        let start = (bi as u64) * u64::from(BLOCK_SIZE);
+                        u64::from(BLOCK_SIZE).min(piece_len.saturating_sub(start))
+                    })
+                    .sum();
+                total += received;
+            }
+        }
+        total.min(self.selected_bytes().max(1))
+    }
+
+    fn is_complete(&self) -> bool {
+        let mut any_needed = false;
+        for (idx, &needed) in self.needed_pieces.iter().enumerate() {
+            if needed {
+                any_needed = true;
+                if !self.completed_pieces[idx] {
+                    return false;
+                }
+            }
+        }
+        any_needed
+    }
+
+    fn priority_pieces(&self) -> Vec<usize> {
+        let piece_count = self.meta.piece_count();
+        if piece_count == 0 {
+            return Vec::new();
+        }
+        let mut ordered = Vec::with_capacity(piece_count);
+        let mut seen = vec![false; piece_count];
+
+        if self.sequential {
+            for file in &self.meta.files {
+                if !self.selected_files.contains(&file.index) || file.length == 0 {
+                    continue;
+                }
+                let first = (file.offset / self.meta.piece_length) as usize;
+                let last = ((file.offset + file.length - 1) / self.meta.piece_length) as usize;
+                for p in [first, last] {
+                    if p < piece_count && self.needed_pieces[p] && !seen[p] {
+                        seen[p] = true;
+                        ordered.push(p);
+                    }
+                }
+            }
+        }
+
+        for p in 0..piece_count {
+            if self.needed_pieces[p] && !seen[p] {
+                seen[p] = true;
+                ordered.push(p);
+            }
+        }
+        ordered
+    }
+
+    fn pick_block_for_peer(&mut self, peer_bitfield: &[bool]) -> Option<(usize, u32, u32)> {
+        let now = Instant::now();
+        let req_timeout = Duration::from_secs(6);
+
+        let ordered = self.priority_pieces();
+        for piece_idx in ordered {
+            if self.completed_pieces[piece_idx] {
+                continue;
+            }
+            if !peer_bitfield.get(piece_idx).copied().unwrap_or(false) {
+                continue;
+            }
+            let piece_size = self.meta.piece_size(piece_idx) as usize;
+            let buf = self
+                .in_progress
+                .entry(piece_idx)
+                .or_insert_with(|| PieceBuffer::new(piece_size));
+            for (bi, received) in buf.received_blocks.iter().enumerate() {
+                if *received {
+                    continue;
+                }
+                let expired = buf.requested_blocks[bi]
+                    .is_none_or(|t| now.saturating_duration_since(t) > req_timeout);
+                if expired {
+                    buf.requested_blocks[bi] = Some(now);
+                    let begin = (bi as u32) * BLOCK_SIZE;
+                    let length = BLOCK_SIZE.min((piece_size as u32).saturating_sub(begin));
+                    return Some((piece_idx, begin, length));
+                }
+            }
+        }
+        None
+    }
+
+    fn accept_block(&mut self, piece_idx: usize, begin: u32, payload: &[u8]) -> Result<bool> {
+        if piece_idx >= self.meta.piece_count() || self.completed_pieces[piece_idx] {
+            return Ok(false);
+        }
+        let piece_size = self.meta.piece_size(piece_idx) as usize;
+        let start = begin as usize;
+        let end = start.saturating_add(payload.len());
+        if end > piece_size {
+            return Ok(false);
+        }
+        let buf = self
+            .in_progress
+            .entry(piece_idx)
+            .or_insert_with(|| PieceBuffer::new(piece_size));
+        buf.data[start..end].copy_from_slice(payload);
+        let bi = start / (BLOCK_SIZE as usize);
+        if bi < buf.received_blocks.len() {
+            buf.received_blocks[bi] = true;
+        }
+        self.bytes_this_window += payload.len() as u64;
+
+        if buf.all_received() {
+            let expected_hash = self.meta.piece_hashes[piece_idx];
+            let actual = Sha1::digest(&buf.data);
+            if actual.as_slice() == expected_hash {
+                let completed_data = self.in_progress.remove(&piece_idx).unwrap().data;
+                write_verified_piece(
+                    &self.meta,
+                    &self.save_dir,
+                    &self.selected_files,
+                    piece_idx,
+                    &completed_data,
+                )?;
+                self.completed_pieces[piece_idx] = true;
+                if self.is_complete() {
+                    self.status = TorrentStatus::Completed;
+                    self.status_detail = "Ready".to_string();
+                    self.speed_bps = 0.0;
+                }
+                return Ok(true);
+            } else {
+                self.in_progress.remove(&piece_idx);
+            }
+        }
+        Ok(false)
+    }
+
+    fn build_ribbon(&self) -> Vec<u8> {
+        let count = self.meta.piece_count();
+        if count == 0 {
+            return vec![0; RIBBON_BUCKETS];
+        }
+        let mut ribbon = vec![0u8; RIBBON_BUCKETS];
+        for (bucket, slot) in ribbon.iter_mut().enumerate() {
+            let start = bucket * count / RIBBON_BUCKETS;
+            let end = ((bucket + 1) * count / RIBBON_BUCKETS).max(start + 1).min(count);
+            let mut needed = 0usize;
+            let mut done = 0usize;
+            let mut active = false;
+            for p in start..end {
+                if self.needed_pieces[p] {
+                    needed += 1;
+                    if self.completed_pieces[p] {
+                        done += 1;
+                    } else if self.in_progress.contains_key(&p) {
+                        active = true;
+                    }
+                }
+            }
+            *slot = if needed == 0 {
+                0
+            } else if done == needed {
+                3
+            } else if done > 0 || active {
+                2
+            } else {
+                1
+            };
+        }
+        ribbon
+    }
+
+    fn primary_path(&self) -> PathBuf {
+        if self.meta.files.len() == 1 {
+            self.save_dir.join(&self.meta.files[0].display_path)
+        } else {
+            self.save_dir.join(sanitize_folder(&self.meta.name))
+        }
+    }
+
+    fn file_progress(&self, file: &TorrentFile) -> f32 {
+        if file.length == 0 || !self.selected_files.contains(&file.index) {
+            return 0.0;
+        }
+        let first = (file.offset / self.meta.piece_length) as usize;
+        let last = ((file.offset + file.length - 1) / self.meta.piece_length) as usize;
+        let total = (last - first + 1) as f32;
+        let done = (first..=last)
+            .filter(|&p| self.completed_pieces.get(p).copied().unwrap_or(false))
+            .count() as f32;
+        (done / total).clamp(0.0, 1.0)
+    }
+
+    fn snapshot(&self) -> TorrentSnapshot {
+        let selected_bytes = self.selected_bytes();
+        let downloaded_bytes = if self.status == TorrentStatus::Completed {
+            selected_bytes
+        } else {
+            self.downloaded_bytes()
+        };
+        let progress = if selected_bytes == 0 {
+            0.0
+        } else {
+            (downloaded_bytes as f32 / selected_bytes as f32).clamp(0.0, 1.0)
+        };
+        let completed_pieces = self
+            .completed_pieces
+            .iter()
+            .enumerate()
+            .filter(|&(i, &d)| d && self.needed_pieces[i])
+            .count();
+        let needed_count = self.needed_pieces.iter().filter(|&&n| n).count();
+
+        let files = self
+            .meta
+            .files
+            .iter()
+            .map(|f| FileEntrySnapshot {
+                index: f.index,
+                display_path: f.display_path.clone(),
+                length: f.length,
+                selected: self.selected_files.contains(&f.index),
+                is_junk: f.is_junk,
+                is_media: f.is_media,
+                progress: self.file_progress(f),
+            })
+            .collect();
+
+        TorrentSnapshot {
+            id: self.meta.info_hash_hex.clone(),
+            info_hash_hex: self.meta.info_hash_hex.clone(),
+            raw_name: self.meta.name.clone(),
+            parsed: self.parsed.clone(),
+            status: self.status,
+            status_detail: self.status_detail.clone(),
+            total_bytes: self.meta.total_length,
+            selected_bytes,
+            downloaded_bytes,
+            progress,
+            speed_bps: self.speed_bps,
+            active_peers: self.active_peers.len(),
+            known_peers: self.known_peers.len(),
+            seeders: self.seeders,
+            sequential: self.sequential,
+            piece_count: needed_count,
+            completed_pieces,
+            ribbon: self.build_ribbon(),
+            files,
+            save_dir: self.save_dir.clone(),
+            primary_path: self.primary_path(),
+        }
+    }
+}
+
+fn sanitize_folder(name: &str) -> String {
+    let cleaned = name.replace(['/', '\\', '\0'], "_");
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "torrent".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn write_verified_piece(
+    meta: &TorrentMeta,
+    save_dir: &Path,
+    selected_files: &HashSet<usize>,
+    piece_idx: usize,
+    data: &[u8],
+) -> Result<()> {
+    let piece_start = (piece_idx as u64) * meta.piece_length;
+    let piece_end = piece_start + data.len() as u64;
+    let multi_file = meta.files.len() > 1;
+    let base_dir = if multi_file {
+        save_dir.join(sanitize_folder(&meta.name))
+    } else {
+        save_dir.to_path_buf()
+    };
+
+    for file in &meta.files {
+        if !selected_files.contains(&file.index) || file.length == 0 {
+            continue;
+        }
+        let file_start = file.offset;
+        let file_end = file.offset + file.length;
+        let overlap_start = piece_start.max(file_start);
+        let overlap_end = piece_end.min(file_end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+        let mut full_path = base_dir.clone();
+        for seg in &file.path {
+            full_path.push(seg);
+        }
+        if let Some(parent) = full_path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed creating {}", parent.display()))?;
+        }
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&full_path)
+            .with_context(|| format!("failed opening {}", full_path.display()))?;
+        let file_offset = overlap_start - file_start;
+        let data_offset = (overlap_start - piece_start) as usize;
+        let write_len = (overlap_end - overlap_start) as usize;
+        f.seek(SeekFrom::Start(file_offset))?;
+        f.write_all(&data[data_offset..data_offset + write_len])?;
+    }
+    Ok(())
+}
+
+pub struct TorrentEngine {
+    inner: Arc<EngineInner>,
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+struct EngineInner {
+    torrents: Mutex<BTreeMap<String, ActiveTorrent>>,
+    order: Mutex<Vec<String>>,
+    counters: Arc<BoundaryCounters>,
+    protection: RwLock<ProtectionConfig>,
+    speed_preset: Mutex<SpeedPreset>,
+    speed_history: Mutex<VecDeque<f64>>,
+    peer_tasks: Mutex<HashMap<PeerKey, tokio::task::JoinHandle<()>>>,
+    wake: Notify,
+    fallback_peer_id: [u8; 20],
+}
+
+impl TorrentEngine {
+    pub fn start(config: &Config) -> Result<Self> {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()?,
+        );
+        let inner = Arc::new(EngineInner {
+            torrents: Mutex::new(BTreeMap::new()),
+            order: Mutex::new(Vec::new()),
+            counters: BoundaryCounters::new(config.protection.download_only),
+            protection: RwLock::new(config.protection.clone()),
+            speed_preset: Mutex::new(config.speed_preset),
+            speed_history: Mutex::new(VecDeque::from(vec![0.0; 24])),
+            peer_tasks: Mutex::new(HashMap::new()),
+            wake: Notify::new(),
+            fallback_peer_id: random_peer_id(),
+        });
+
+        let supervisor_inner = Arc::clone(&inner);
+        runtime.spawn(async move {
+            supervisor_loop(supervisor_inner).await;
+        });
+
+        Ok(Self { inner, runtime })
+    }
+
+    pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
+        &self.runtime
+    }
+
+    pub fn add_torrent(
+        &self,
+        meta: TorrentMeta,
+        save_dir: PathBuf,
+        selected_files: Vec<usize>,
+        sequential: bool,
+    ) -> Result<String> {
+        self.add_torrent_internal(meta, save_dir, selected_files, sequential, false, Vec::new())
+    }
+
+    pub fn add_torrent_with_peers(
+        &self,
+        meta: TorrentMeta,
+        save_dir: PathBuf,
+        selected_files: Vec<usize>,
+        sequential: bool,
+        allow_loopback_peers: bool,
+        initial_peers: Vec<SocketAddr>,
+    ) -> Result<String> {
+        self.add_torrent_internal(
+            meta,
+            save_dir,
+            selected_files,
+            sequential,
+            allow_loopback_peers,
+            initial_peers,
+        )
+    }
+
+    pub fn start_loopback_demo(&self, save_dir: PathBuf) -> Result<String> {
+        let piece_len = 32_768usize;
+        let total_pieces = 48usize;
+        let payload: Vec<u8> = (0..(piece_len * total_pieces))
+            .map(|i| ((i.wrapping_mul(37) + 13) % 251) as u8)
+            .collect();
+        let meta = TorrentMeta::build_single_file_fixture(
+            "Solaris.1972.2160p.UHD.BluRay.HDR10.HEVC.mkv",
+            &payload,
+            piece_len as u64,
+            "http://127.0.0.1:9/announce",
+        );
+        let expected_hash = meta.info_hash;
+        let rt = Arc::clone(&self.runtime);
+
+        let peer_addr = rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut hs = [0u8; 68];
+                    if sock.read_exact(&mut hs).await.is_err() {
+                        return;
+                    }
+                    let mut reply = [0u8; 68];
+                    reply[..20].copy_from_slice(BT_PROTOCOL);
+                    reply[28..48].copy_from_slice(&expected_hash);
+                    reply[48..68].copy_from_slice(b"-DEMO-LOOPBACK-00001");
+                    if sock.write_all(&reply).await.is_err() {
+                        return;
+                    }
+                    let bitfield_len = total_pieces.div_ceil(8);
+                    let mut bf = Vec::with_capacity(5 + bitfield_len);
+                    bf.extend_from_slice(&((1 + bitfield_len) as u32).to_be_bytes());
+                    bf.push(5);
+                    bf.resize(5 + bitfield_len, 0xFF);
+                    let _ = sock.write_all(&bf).await;
+                    let _ = sock.write_all(&[0, 0, 0, 1, 1]).await;
+
+                    loop {
+                        let mut len_buf = [0u8; 4];
+                        if sock.read_exact(&mut len_buf).await.is_err() {
+                            break;
+                        }
+                        let len = u32::from_be_bytes(len_buf) as usize;
+                        if len == 0 {
+                            continue;
+                        }
+                        let mut msg = vec![0u8; len];
+                        if sock.read_exact(&mut msg).await.is_err() {
+                            break;
+                        }
+                        if msg[0] == 6 && len == 13 {
+                            let idx = u32::from_be_bytes(msg[1..5].try_into().unwrap()) as usize;
+                            let begin = u32::from_be_bytes(msg[5..9].try_into().unwrap()) as usize;
+                            let req_len =
+                                u32::from_be_bytes(msg[9..13].try_into().unwrap()) as usize;
+                            let start = idx * piece_len + begin;
+                            if start + req_len <= payload.len() {
+                                sleep(Duration::from_millis(28)).await;
+                                let block = &payload[start..start + req_len];
+                                let total = (9 + block.len()) as u32;
+                                let mut frame = Vec::with_capacity(4 + total as usize);
+                                frame.extend_from_slice(&total.to_be_bytes());
+                                frame.push(7);
+                                frame.extend_from_slice(&(idx as u32).to_be_bytes());
+                                frame.extend_from_slice(&(begin as u32).to_be_bytes());
+                                frame.extend_from_slice(block);
+                                if sock.write_all(&frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            Ok::<SocketAddr, anyhow::Error>(addr)
+        })?;
+
+        let selected = meta.default_selected_files();
+        self.add_torrent_internal(meta, save_dir, selected, true, true, vec![peer_addr])
+    }
+
+    fn add_torrent_internal(
+        &self,
+        meta: TorrentMeta,
+        save_dir: PathBuf,
+        selected_files: Vec<usize>,
+        sequential: bool,
+        allow_loopback_peers: bool,
+        initial_peers: Vec<SocketAddr>,
+    ) -> Result<String> {
+        let id = meta.info_hash_hex.clone();
+        let mut active = ActiveTorrent::new(
+            meta,
+            save_dir,
+            selected_files,
+            sequential,
+            allow_loopback_peers,
+        );
+        if !initial_peers.is_empty() {
+            active.known_peers = initial_peers;
+            active.seeders = active.known_peers.len() as u32;
+            active.last_tracker_refresh = Some(Instant::now());
+        }
+        {
+            let mut map = self.inner.torrents.lock().unwrap();
+            if map.contains_key(&id) {
+                bail!("torrent is already on your shelf");
+            }
+            map.insert(id.clone(), active);
+        }
+        {
+            let mut order = self.inner.order.lock().unwrap();
+            order.insert(0, id.clone());
+        }
+        self.inner.wake.notify_one();
+        Ok(id)
+    }
+
+    pub fn set_protection(&self, protection: ProtectionConfig) {
+        self.inner
+            .counters
+            .set_download_only(protection.download_only);
+        let inner = Arc::clone(&self.inner);
+        self.runtime.spawn(async move {
+            *inner.protection.write().await = protection;
+            inner.wake.notify_one();
+        });
+    }
+
+    pub fn set_speed_preset(&self, preset: SpeedPreset) {
+        *self.inner.speed_preset.lock().unwrap() = preset;
+    }
+
+    pub fn toggle_pause(&self, id: &str) {
+        let mut cancel_hash: Option<[u8; 20]> = None;
+        {
+            let mut map = self.inner.torrents.lock().unwrap();
+            if let Some(t) = map.get_mut(id) {
+                if t.status == TorrentStatus::Completed {
+                    return;
+                }
+                t.paused = !t.paused;
+                if t.paused {
+                    t.status = TorrentStatus::Paused;
+                    t.status_detail = "Paused".to_string();
+                    t.speed_bps = 0.0;
+                    cancel_hash = Some(t.meta.info_hash);
+                } else {
+                    t.status = TorrentStatus::Connecting;
+                    t.status_detail = "Resuming…".to_string();
+                }
+            }
+        }
+        if let Some(ih) = cancel_hash {
+            self.cancel_peers_for_hash(ih);
+        }
+        self.inner.wake.notify_one();
+    }
+
+    pub fn toggle_sequential(&self, id: &str) {
+        let mut map = self.inner.torrents.lock().unwrap();
+        if let Some(t) = map.get_mut(id) {
+            t.sequential = !t.sequential;
+        }
+    }
+
+    pub fn toggle_file_selection(&self, id: &str, file_index: usize) {
+        let mut map = self.inner.torrents.lock().unwrap();
+        if let Some(t) = map.get_mut(id) {
+            if t.selected_files.contains(&file_index) {
+                if t.selected_files.len() > 1 {
+                    t.selected_files.remove(&file_index);
+                }
+            } else {
+                t.selected_files.insert(file_index);
+            }
+            let list: Vec<usize> = t.selected_files.iter().copied().collect();
+            t.needed_pieces = t.meta.pieces_for_files(&list);
+            if t.is_complete() {
+                t.status = TorrentStatus::Completed;
+                t.status_detail = "Ready".to_string();
+            } else if t.status == TorrentStatus::Completed {
+                t.status = TorrentStatus::Connecting;
+                t.status_detail = "Pulling newly selected files…".to_string();
+            }
+        }
+        self.inner.wake.notify_one();
+    }
+
+    pub fn remove_torrent(&self, id: &str) {
+        let removed_hash = {
+            let mut map = self.inner.torrents.lock().unwrap();
+            map.remove(id).map(|t| t.meta.info_hash)
+        };
+        {
+            let mut order = self.inner.order.lock().unwrap();
+            order.retain(|x| x != id);
+        }
+        if let Some(ih) = removed_hash {
+            self.cancel_peers_for_hash(ih);
+        }
+    }
+
+    fn cancel_peers_for_hash(&self, info_hash: [u8; 20]) {
+        let mut tasks = self.inner.peer_tasks.lock().unwrap();
+        let keys: Vec<PeerKey> = tasks
+            .keys()
+            .copied()
+            .filter(|k| k.info_hash == info_hash)
+            .collect();
+        for key in keys {
+            if let Some(handle) = tasks.remove(&key) {
+                handle.abort();
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let order = self.inner.order.lock().unwrap().clone();
+        let map = self.inner.torrents.lock().unwrap();
+        let mut torrents = Vec::with_capacity(order.len());
+        let mut total_speed_bps = 0.0;
+        for id in &order {
+            if let Some(t) = map.get(id) {
+                let snap = t.snapshot();
+                total_speed_bps += snap.speed_bps;
+                torrents.push(snap);
+            }
+        }
+        let history: Vec<f64> = self
+            .inner
+            .speed_history
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .collect();
+        let preset = *self.inner.speed_preset.lock().unwrap();
+        EngineSnapshot {
+            torrents,
+            total_speed_bps,
+            speed_history_bps: history,
+            boundary: self.inner.counters.snapshot(),
+            speed_preset: preset,
+        }
+    }
+}
+
+async fn supervisor_loop(inner: Arc<EngineInner>) {
+    loop {
+        let _ = timeout(Duration::from_millis(750), inner.wake.notified()).await;
+        let now = Instant::now();
+        let protection = inner.protection.read().await.clone();
+
+        let mut need_tracker_refresh: Vec<(String, [u8; 20], u64, Vec<String>, bool)> = Vec::new();
+        let mut by_hash: BTreeMap<[u8; 20], Vec<PeerKey>> = BTreeMap::new();
+        let mut states: HashMap<PeerKey, PeerActivity> = HashMap::new();
+        let mut attempts: HashMap<PeerKey, Instant> = HashMap::new();
+        let mut total_speed = 0.0f64;
+
+        {
+            let mut map = inner.torrents.lock().unwrap();
+            for (id, t) in map.iter_mut() {
+                let elapsed = now.saturating_duration_since(t.last_speed_tick).as_secs_f64();
+                if elapsed >= 0.5 {
+                    let instant_bps = t.bytes_this_window as f64 / elapsed;
+                    t.speed_bps = if t.paused || t.status == TorrentStatus::Completed {
+                        0.0
+                    } else if t.speed_bps < 1.0 {
+                        instant_bps
+                    } else {
+                        t.speed_bps * 0.55 + instant_bps * 0.45
+                    };
+                    t.bytes_this_window = 0;
+                    t.last_speed_tick = now;
+                }
+                total_speed += t.speed_bps;
+
+                if t.paused || t.status == TorrentStatus::Completed {
+                    continue;
+                }
+
+                let refresh_due = t
+                    .last_tracker_refresh
+                    .is_none_or(|prev| now.saturating_duration_since(prev) > Duration::from_secs(120));
+                if refresh_due && !t.allow_loopback_peers {
+                    t.last_tracker_refresh = Some(now);
+                    let left = t.selected_bytes().saturating_sub(t.downloaded_bytes());
+                    need_tracker_refresh.push((
+                        id.clone(),
+                        t.meta.info_hash,
+                        left,
+                        t.meta.trackers.clone(),
+                        protection.public_peers_only,
+                    ));
+                }
+
+                let keys: Vec<PeerKey> = t
+                    .known_peers
+                    .iter()
+                    .map(|&addr| PeerKey {
+                        info_hash: t.meta.info_hash,
+                        addr,
+                    })
+                    .collect();
+                by_hash.insert(t.meta.info_hash, keys);
+                for (&k, &v) in &t.peer_states {
+                    states.insert(k, v);
+                }
+                for (&k, &v) in &t.peer_attempts {
+                    attempts.insert(k, v);
+                }
+
+                if t.active_peers.is_empty() {
+                    if t.known_peers.is_empty() {
+                        t.status = TorrentStatus::Connecting;
+                        t.status_detail = "Querying trackers…".to_string();
+                    } else {
+                        t.status = TorrentStatus::Connecting;
+                        t.status_detail = format!("Connecting ({} peers known)…", t.known_peers.len());
+                    }
+                } else if t.speed_bps > 1024.0 {
+                    t.status = TorrentStatus::Downloading;
+                    t.status_detail = format!(
+                        "Pulling from {} peer{}",
+                        t.active_peers.len(),
+                        if t.active_peers.len() == 1 { "" } else { "s" }
+                    );
+                } else {
+                    t.status = TorrentStatus::Downloading;
+                    t.status_detail = format!(
+                        "Negotiating with {} of {} peers…",
+                        t.active_peers.len(),
+                        t.known_peers.len().max(t.active_peers.len())
+                    );
+                }
+            }
+        }
+
+        {
+            let mut hist = inner.speed_history.lock().unwrap();
+            hist.push_back(total_speed);
+            while hist.len() > 24 {
+                hist.pop_front();
+            }
+        }
+
+        for (id, ih, left, trackers, public_only) in need_tracker_refresh {
+            let inner_clone = Arc::clone(&inner);
+            tokio::spawn(async move {
+                let info = discover_peers(ih, left, &trackers, public_only).await;
+                let mut map = inner_clone.torrents.lock().unwrap();
+                if let Some(t) = map.get_mut(&id) {
+                    t.seeders = t.seeders.max(info.seeders);
+                    let mut existing: HashSet<SocketAddr> = t.known_peers.iter().copied().collect();
+                    for addr in info.peers {
+                        if existing.insert(addr) {
+                            t.known_peers.push(addr);
+                        }
+                    }
+                    if t.known_peers.is_empty() && t.status != TorrentStatus::Completed {
+                        t.status = TorrentStatus::Stalled;
+                        t.status_detail = format!(
+                            "No peers yet ({} tracker{} replied)",
+                            info.responding_trackers,
+                            if info.responding_trackers == 1 { "" } else { "s" }
+                        );
+                    }
+                }
+                inner_clone.wake.notify_one();
+            });
+        }
+
+        let mut active_keys = HashSet::new();
+        {
+            let mut tasks = inner.peer_tasks.lock().unwrap();
+            tasks.retain(|&key, handle| {
+                if handle.is_finished() {
+                    false
+                } else {
+                    active_keys.insert(key);
+                    true
+                }
+            });
+        }
+
+        let stale = idle_peers(&states, &by_hash, &active_keys, &attempts, now);
+        if !stale.is_empty() {
+            let mut tasks = inner.peer_tasks.lock().unwrap();
+            for key in stale {
+                if let Some(handle) = tasks.remove(&key) {
+                    handle.abort();
+                    active_keys.remove(&key);
+                    inner
+                        .counters
+                        .idle_peers_rotated
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let limit = protection.max_peers_per_torrent.max(4) * by_hash.len().max(1);
+        let to_connect = next_peers(&by_hash, &active_keys, &attempts, now, limit.min(36));
+
+        for key in to_connect {
+            let id = hex::encode(key.info_hash);
+            {
+                let mut map = inner.torrents.lock().unwrap();
+                if let Some(t) = map.get_mut(&id) {
+                    t.peer_attempts.insert(key, now);
+                } else {
+                    continue;
+                }
+            }
+            let inner_clone = Arc::clone(&inner);
+            let handle = tokio::spawn(async move {
+                let _ = run_peer_session(inner_clone, id, key).await;
+            });
+            inner.peer_tasks.lock().unwrap().insert(key, handle);
+            active_keys.insert(key);
+        }
+
+        inner
+            .counters
+            .active_peer_connections
+            .store(active_keys.len() as u64, Ordering::Relaxed);
+    }
+}
+
+async fn run_peer_session(inner: Arc<EngineInner>, id: String, key: PeerKey) -> Result<()> {
+    let protection = inner.protection.read().await.clone();
+    let allow_loopback = {
+        let map = inner.torrents.lock().unwrap();
+        map.get(&id).is_some_and(|t| t.allow_loopback_peers)
+    };
+    if protection.public_peers_only && !allow_loopback && !is_global_ip(key.addr.ip()) {
+        bail!("private peer rejected by boundary");
+    }
+
+    let mut stream = timeout(Duration::from_secs(6), TcpStream::connect(key.addr)).await??;
+    stream.set_nodelay(true)?;
+
+    let raw_hs = build_outbound_handshake(
+        &key.info_hash,
+        protection.strip_handshake_reserved || protection.download_only,
+        protection.randomize_peer_id || protection.download_only,
+        &inner.fallback_peer_id,
+    );
+    let sanitized_hs = sanitize_outbound_handshake(
+        &raw_hs,
+        protection.strip_handshake_reserved || protection.download_only,
+        protection.randomize_peer_id || protection.download_only,
+    )?;
+    stream.write_all(&sanitized_hs).await?;
+    inner.counters.peer_handshakes.fetch_add(1, Ordering::Relaxed);
+
+    let mut remote_hs = [0u8; 68];
+    timeout(Duration::from_secs(6), stream.read_exact(&mut remote_hs)).await??;
+    if &remote_hs[..20] != BT_PROTOCOL || &remote_hs[28..48] != &key.info_hash {
+        bail!("invalid remote handshake");
+    }
+
+    let piece_count = {
+        let mut map = inner.torrents.lock().unwrap();
+        let Some(t) = map.get_mut(&id) else {
+            return Ok(());
+        };
+        t.active_peers.insert(key.addr);
+        let now = Instant::now();
+        t.peer_states.insert(
+            key,
+            PeerActivity {
+                connected_at: now,
+                received_bytes: 0,
+                last_piece_at: now,
+            },
+        );
+        t.meta.piece_count()
+    };
+
+    let result = peer_message_loop(&inner, &id, key, &mut stream, piece_count).await;
+
+    {
+        let mut map = inner.torrents.lock().unwrap();
+        if let Some(t) = map.get_mut(&id) {
+            t.active_peers.remove(&key.addr);
+            t.peer_states.remove(&key);
+        }
+    }
+    result
+}
+
+async fn peer_message_loop(
+    inner: &Arc<EngineInner>,
+    id: &str,
+    key: PeerKey,
+    stream: &mut TcpStream,
+    piece_count: usize,
+) -> Result<()> {
+    let mut peer_has = vec![false; piece_count];
+    let mut peer_choking = true;
+    let mut sent_interested = false;
+    let mut inflight: usize = 0;
+
+    let download_only = inner.counters.is_download_only();
+    if let Some(frame) = filter_outbound_message(&[2], download_only, &inner.counters) {
+        stream.write_all(&frame).await?;
+        sent_interested = true;
+    }
+
+    loop {
+        let should_stop = {
+            let map = inner.torrents.lock().unwrap();
+            map.get(id)
+                .is_none_or(|t| t.paused || t.status == TorrentStatus::Completed)
+        };
+        if should_stop {
+            break;
+        }
+
+        if !peer_choking {
+            let dl_only = inner.counters.is_download_only();
+            while inflight < MAX_INFLIGHT_BLOCKS_PER_PEER {
+                let next_req = {
+                    let mut map = inner.torrents.lock().unwrap();
+                    map.get_mut(id)
+                        .and_then(|t| t.pick_block_for_peer(&peer_has))
+                };
+                let Some((piece_idx, begin, length)) = next_req else {
+                    break;
+                };
+                let req = OutboundControl::Request {
+                    index: piece_idx as u32,
+                    begin,
+                    length,
+                }
+                .encode();
+                if let Some(frame) = filter_outbound_message(&req[4..], dl_only, &inner.counters) {
+                    stream.write_all(&frame).await?;
+                    inflight += 1;
+                }
+            }
+        }
+
+        let mut hdr = [0u8; 4];
+        match timeout(Duration::from_secs(20), stream.read_exact(&mut hdr)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                let dl_only = inner.counters.is_download_only();
+                if let Some(ka) = filter_outbound_message(&[], dl_only, &inner.counters) {
+                    stream.write_all(&ka).await?;
+                }
+                continue;
+            }
+        }
+
+        let msg_len = u32::from_be_bytes(hdr);
+        if msg_len > MAX_BT_MESSAGE_LEN {
+            bail!("oversized incoming peer frame");
+        }
+        inner
+            .counters
+            .download_transport_bytes
+            .fetch_add(4 + u64::from(msg_len), Ordering::Relaxed);
+        if msg_len == 0 {
+            continue;
+        }
+
+        let mut body = vec![0u8; msg_len as usize];
+        timeout(Duration::from_secs(15), stream.read_exact(&mut body)).await??;
+        let msg_id = body[0];
+
+        match msg_id {
+            0 => {
+                peer_choking = true;
+                inflight = 0;
+            }
+            1 => {
+                peer_choking = false;
+            }
+            4 if body.len() == 5 => {
+                let idx = u32::from_be_bytes(body[1..5].try_into().unwrap()) as usize;
+                if idx < peer_has.len() {
+                    peer_has[idx] = true;
+                }
+                if !sent_interested {
+                    let dl_only = inner.counters.is_download_only();
+                    if let Some(frame) = filter_outbound_message(&[2], dl_only, &inner.counters) {
+                        stream.write_all(&frame).await?;
+                        sent_interested = true;
+                    }
+                }
+            }
+            5 => {
+                let bits = &body[1..];
+                for (piece_idx, slot) in peer_has.iter_mut().enumerate() {
+                    let byte_idx = piece_idx / 8;
+                    let bit_idx = 7 - (piece_idx % 8);
+                    if let Some(&b) = bits.get(byte_idx)
+                        && (b & (1 << bit_idx)) != 0
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+            14 => {
+                peer_has.fill(true);
+            }
+            7 if body.len() >= 9 => {
+                inflight = inflight.saturating_sub(1);
+                let idx = u32::from_be_bytes(body[1..5].try_into().unwrap()) as usize;
+                let begin = u32::from_be_bytes(body[5..9].try_into().unwrap());
+                let payload = &body[9..];
+                inner
+                    .counters
+                    .download_piece_payload_bytes
+                    .fetch_add(payload.len() as u64, Ordering::Relaxed);
+
+                let limit_bps = inner.speed_preset.lock().unwrap().limit_bytes_per_sec();
+                {
+                    let mut map = inner.torrents.lock().unwrap();
+                    if let Some(t) = map.get_mut(id) {
+                        if let Some(st) = t.peer_states.get_mut(&key) {
+                            st.received_bytes += payload.len() as u64;
+                            st.last_piece_at = Instant::now();
+                        }
+                        t.accept_block(idx, begin, payload)?;
+                    }
+                }
+                if let Some(limit) = limit_bps {
+                    let delay_ms = (payload.len() as u64 * 1000) / limit.max(1);
+                    if delay_ms > 0 {
+                        sleep(Duration::from_millis(delay_ms.min(250))).await;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn full_engine_downloads_verified_file_with_zero_upload() {
+        let dir = std::env::temp_dir().join(format!("laddaner-engine-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let payload: Vec<u8> = (0..65_536u32).map(|i| ((i * 19 + 3) % 251) as u8).collect();
+        let meta = TorrentMeta::build_single_file_fixture(
+            "Verified.Release.2026.2160p.mkv",
+            &payload,
+            16_384,
+            "http://127.0.0.1:9/announce",
+        );
+        let expected_hash = meta.info_hash;
+
+        let mut cfg = Config::default();
+        cfg.download_dir = dir.clone();
+        cfg.protection = ProtectionConfig::maximum();
+
+        let engine = TorrentEngine::start(&cfg).unwrap();
+        let rt = Arc::clone(engine.runtime());
+
+        let (peer_addr, seeder_handle) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seeder_bytes = payload.clone();
+            let handle = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut hs = [0u8; 68];
+                sock.read_exact(&mut hs).await.unwrap();
+                assert_eq!(&hs[20..28], &[0u8; 8]);
+                assert_eq!(&hs[28..48], &expected_hash);
+
+                let mut reply = [0u8; 68];
+                reply[..20].copy_from_slice(BT_PROTOCOL);
+                reply[28..48].copy_from_slice(&expected_hash);
+                reply[48..68].copy_from_slice(b"-E2ESEED-00000000001");
+                sock.write_all(&reply).await.unwrap();
+
+                let bitfield = [0, 0, 0, 2, 5, 0xF0];
+                sock.write_all(&bitfield).await.unwrap();
+                sock.write_all(&[0, 0, 0, 1, 1]).await.unwrap();
+
+                let mut observed_upload = 0u64;
+                loop {
+                    let mut len_buf = [0u8; 4];
+                    if sock.read_exact(&mut len_buf).await.is_err() {
+                        break;
+                    }
+                    let len = u32::from_be_bytes(len_buf) as usize;
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut msg = vec![0u8; len];
+                    if sock.read_exact(&mut msg).await.is_err() {
+                        break;
+                    }
+                    if msg[0] == 7 {
+                        observed_upload += len.saturating_sub(9) as u64;
+                    } else if msg[0] == 6 && len == 13 {
+                        let idx = u32::from_be_bytes(msg[1..5].try_into().unwrap()) as usize;
+                        let begin = u32::from_be_bytes(msg[5..9].try_into().unwrap()) as usize;
+                        let req_len = u32::from_be_bytes(msg[9..13].try_into().unwrap()) as usize;
+                        let start = idx * 16_384 + begin;
+                        let block = &seeder_bytes[start..start + req_len];
+                        let total = (9 + block.len()) as u32;
+                        let mut frame = Vec::with_capacity(4 + total as usize);
+                        frame.extend_from_slice(&total.to_be_bytes());
+                        frame.push(7);
+                        frame.extend_from_slice(&(idx as u32).to_be_bytes());
+                        frame.extend_from_slice(&(begin as u32).to_be_bytes());
+                        frame.extend_from_slice(block);
+                        let _ = sock.write_all(&frame).await;
+                    }
+                }
+                observed_upload
+            });
+            (addr, handle)
+        });
+
+        let selected = meta.default_selected_files();
+        engine
+            .add_torrent_with_peers(meta, dir.clone(), selected, true, true, vec![peer_addr])
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut completed = false;
+        while Instant::now() < deadline {
+            let snap = engine.snapshot();
+            if let Some(t) = snap.torrents.first()
+                && t.status == TorrentStatus::Completed
+            {
+                completed = true;
+                assert_eq!(snap.boundary.outbound_piece_payload_bytes, 0);
+                assert_eq!(snap.boundary.outbound_extended_payload_bytes, 0);
+                assert_eq!(t.completed_pieces, 4);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        assert!(completed, "engine did not complete loopback torrent");
+        let written = fs::read(dir.join("Verified.Release.2026.2160p.mkv")).unwrap();
+        assert_eq!(written, payload);
+
+        let observed_upload = rt.block_on(async {
+            timeout(Duration::from_secs(2), seeder_handle)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(observed_upload, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
