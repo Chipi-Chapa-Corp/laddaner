@@ -425,6 +425,51 @@ impl TorrentMeta {
         let raw = encode(&BValue::Dict(root));
         Self::from_bytes(&raw).expect("fixture torrent must be valid")
     }
+
+    pub fn build_multi_file_fixture(
+        name: &str,
+        files: &[(&[&str], &[u8])],
+        piece_length: u64,
+        tracker: &str,
+    ) -> (Self, Vec<u8>) {
+        let mut joined = Vec::new();
+        let mut file_entries = Vec::new();
+        for (path_parts, bytes) in files {
+            joined.extend_from_slice(bytes);
+            let mut fdict = BTreeMap::new();
+            fdict.insert(b"length".to_vec(), BValue::Int(bytes.len() as i64));
+            let plist = path_parts
+                .iter()
+                .map(|p| BValue::Bytes(p.as_bytes().to_vec()))
+                .collect();
+            fdict.insert(b"path".to_vec(), BValue::List(plist));
+            file_entries.push(BValue::Dict(fdict));
+        }
+
+        let mut piece_hashes_bytes = Vec::new();
+        for chunk in joined.chunks(piece_length as usize) {
+            let digest = Sha1::digest(chunk);
+            piece_hashes_bytes.extend_from_slice(&digest);
+        }
+
+        let mut info = BTreeMap::new();
+        info.insert(b"files".to_vec(), BValue::List(file_entries));
+        info.insert(b"name".to_vec(), BValue::Bytes(name.as_bytes().to_vec()));
+        info.insert(b"piece length".to_vec(), BValue::Int(piece_length as i64));
+        info.insert(b"pieces".to_vec(), BValue::Bytes(piece_hashes_bytes));
+
+        let mut root = BTreeMap::new();
+        root.insert(
+            b"announce".to_vec(),
+            BValue::Bytes(tracker.as_bytes().to_vec()),
+        );
+        root.insert(b"info".to_vec(), BValue::Dict(info));
+        let raw = encode(&BValue::Dict(root));
+        (
+            Self::from_bytes(&raw).expect("fixture torrent must be valid"),
+            joined,
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

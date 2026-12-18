@@ -589,16 +589,27 @@ impl TorrentEngine {
 
     pub fn start_loopback_demo(&self, save_dir: PathBuf) -> Result<String> {
         let piece_len = 32_768usize;
-        let total_pieces = 48usize;
-        let payload: Vec<u8> = (0..(piece_len * total_pieces))
+        let mkv: Vec<u8> = (0..(piece_len * 38))
             .map(|i| ((i.wrapping_mul(37) + 13) % 251) as u8)
             .collect();
-        let meta = TorrentMeta::build_single_file_fixture(
-            "Solaris.1972.2160p.UHD.BluRay.HDR10.HEVC.mkv",
-            &payload,
+        let flac: Vec<u8> = (0..(piece_len * 8))
+            .map(|i| ((i.wrapping_mul(17) + 5) % 241) as u8)
+            .collect();
+        let sub_en: Vec<u8> = (0..(piece_len)).map(|i| ((i + 3) % 127) as u8).collect();
+        let sub_ru: Vec<u8> = (0..(piece_len)).map(|i| ((i + 9) % 127) as u8).collect();
+
+        let (meta, payload) = TorrentMeta::build_multi_file_fixture(
+            "Solaris.1972.2160p.UHD.BluRay.HDR10.HEVC",
+            &[
+                (&["Solaris.1972.2160p.HDR10.mkv"], &mkv),
+                (&["Soundtrack", "Ocean.flac"], &flac),
+                (&["Subtitles", "English.srt"], &sub_en),
+                (&["Subtitles", "Russian.srt"], &sub_ru),
+            ],
             piece_len as u64,
             "http://127.0.0.1:9/announce",
         );
+        let total_pieces = meta.piece_count();
         let expected_hash = meta.info_hash;
         let rt = Arc::clone(&self.runtime);
 

@@ -244,14 +244,14 @@ impl Render for TextField {
             .h(height)
             .when(!self.large, |el| {
                 el.border_b_1().border_color(if focused {
-                    theme::hex(theme::AZURE)
+                    theme::hex(theme::COBALT)
                 } else {
-                    theme::hex(theme::RULE)
+                    theme::hex(theme::DIVIDER)
                 })
             })
             .overflow_hidden()
             .cursor_text()
-            .when(self.large, |el| el.text_xl())
+            .when(self.large, |el| el.text_base())
             .when(!self.large, |el| el.text_sm())
             .child(if is_empty {
                 div()
@@ -264,7 +264,7 @@ impl Render for TextField {
                             .h(caret_h)
                             .mr(px(3.))
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::AZURE))
+                            .bg(theme::hex(theme::COBALT))
                     } else {
                         div()
                     })
@@ -278,7 +278,7 @@ impl Render for TextField {
                 div()
                     .px_1()
                     .rounded(px(3.))
-                    .bg(theme::hex_alpha(theme::AZURE, 0x38))
+                    .bg(theme::hex_alpha(theme::COBALT, 0x38))
                     .text_color(theme::hex(theme::INK_PRIMARY))
                     .child(display_value)
             } else {
@@ -293,7 +293,7 @@ impl Render for TextField {
                             .w(px(2.))
                             .h(caret_h)
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::AZURE))
+                            .bg(theme::hex(theme::COBALT))
                     } else {
                         div()
                     })

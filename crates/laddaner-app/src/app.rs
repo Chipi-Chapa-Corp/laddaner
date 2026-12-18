@@ -13,9 +13,14 @@ use laddaner_core::{
     scrape_seeders, search_all_sources, test_source_connection,
 };
 
-use crate::graphics;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageMode {
+    Focus,
+    Search,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -79,8 +84,7 @@ pub struct LaddanerApp {
     pub engine: Arc<TorrentEngine>,
     pub snapshot: EngineSnapshot,
     pub focused_id: Option<String>,
-    pub files_drawer_open: bool,
-    pub spotlight_open: bool,
+    pub stage_mode: StageMode,
     pub sources_open: bool,
     pub shield_open: bool,
     pub omni_input: Entity<TextField>,
@@ -117,7 +121,7 @@ impl LaddanerApp {
 
         let omni_input = cx.new(|cx| {
             TextField::new(
-                "Search RuTracker, NNM-Club — or paste a magnet / .torrent…",
+                "Search RuTracker & NNM-Club, or paste magnet / .torrent…",
                 "",
                 false,
                 true,
@@ -178,8 +182,7 @@ impl LaddanerApp {
             engine,
             snapshot,
             focused_id: None,
-            files_drawer_open: false,
-            spotlight_open: false,
+            stage_mode: StageMode::Focus,
             sources_open: false,
             shield_open: false,
             omni_input,
@@ -231,7 +234,6 @@ impl LaddanerApp {
                     initial_seeders,
                 } => {
                     self.preflight_loading = false;
-                    self.spotlight_open = false;
                     let selected: HashSet<usize> = if self.config.auto_uncheck_junk {
                         meta.default_selected_files().into_iter().collect()
                     } else {
@@ -375,24 +377,22 @@ impl LaddanerApp {
         }
     }
 
-    pub fn open_spotlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sources_open = false;
         self.shield_open = false;
-        self.spotlight_open = true;
+        self.stage_mode = StageMode::Search;
         let handle = self.omni_input.focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
     pub fn open_sources(&mut self, cx: &mut Context<Self>) {
-        self.spotlight_open = false;
         self.shield_open = false;
         self.sources_open = !self.sources_open;
         cx.notify();
     }
 
     pub fn open_shield(&mut self, cx: &mut Context<Self>) {
-        self.spotlight_open = false;
         self.sources_open = false;
         self.shield_open = !self.shield_open;
         cx.notify();
@@ -578,7 +578,7 @@ impl LaddanerApp {
             return;
         }
         self.sync_source_fields_into_config(cx);
-        self.spotlight_open = true;
+        self.stage_mode = StageMode::Search;
         self.search_query = trimmed.clone();
         self.search_loading = true;
         self.search_source_filter = None;
@@ -639,6 +639,7 @@ impl LaddanerApp {
         {
             Ok(id) => {
                 self.focused_id = Some(id);
+                self.stage_mode = StageMode::Focus;
                 let suffix = if self.config.protection.download_only {
                     " · 0 B out"
                 } else {
@@ -658,7 +659,7 @@ impl LaddanerApp {
         match self.engine.start_loopback_demo(demo_dir) {
             Ok(id) => {
                 self.focused_id = Some(id);
-                self.spotlight_open = false;
+                self.stage_mode = StageMode::Focus;
                 self.sources_open = false;
                 self.push_toast(
                     "Live stream active · 0 B upload enforced".to_string(),
@@ -765,18 +766,18 @@ impl LaddanerApp {
             if self.preflight.is_some() {
                 self.preflight = None;
                 cx.notify();
-            } else if self.spotlight_open {
-                self.spotlight_open = false;
-                cx.notify();
             } else if self.sources_open {
                 self.sources_open = false;
                 cx.notify();
             } else if self.shield_open {
                 self.shield_open = false;
                 cx.notify();
+            } else if self.stage_mode == StageMode::Search && !self.snapshot.torrents.is_empty() {
+                self.stage_mode = StageMode::Focus;
+                cx.notify();
             }
-        } else if (ctrl && ks.key == "k") || (ks.key == "/" && !self.sources_open && !self.spotlight_open) {
-            self.open_spotlight(window, cx);
+        } else if (ctrl && ks.key == "k") || (ks.key == "/" && !self.sources_open) {
+            self.focus_search(window, cx);
         } else if ctrl && ks.key == "v" && !self.omni_input.focus_handle(cx).is_focused(window) && !self.sources_open {
             self.paste_from_clipboard(cx);
         }
@@ -785,24 +786,16 @@ impl LaddanerApp {
 
 impl Render for LaddanerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dl_only = self.config.protection.download_only;
-
         div()
             .track_focus(&self.root_focus)
             .on_key_down(cx.listener(Self::on_root_key_down))
             .relative()
             .flex()
-            .flex_col()
             .size_full()
-            .bg(theme::hex(theme::BG_VOID))
+            .bg(theme::hex(theme::BG_STAGE))
             .text_color(theme::hex(theme::INK_PRIMARY))
-            .child(graphics::ambient_stage_backdrop(dl_only))
-            .child(self.render_horizon_header(cx))
-            .child(self.render_living_stage(window, cx))
-            .child(self.render_whisper_footer(cx))
-            .when(self.spotlight_open, |root| {
-                root.child(self.render_spotlight_overlay(cx))
-            })
+            .child(self.render_sidebar(cx))
+            .child(self.render_main_stage(window, cx))
             .when(self.sources_open, |root| {
                 root.child(self.render_sources_sheet(cx))
             })
