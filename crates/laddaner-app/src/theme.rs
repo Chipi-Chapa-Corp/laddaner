@@ -14,14 +14,23 @@ pub fn hsla(v: u32, alpha: f32) -> Hsla {
     c
 }
 
-pub fn soft_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0x000000, 0.55),
-        offset: point(px(0.), px(24.)),
-        blur_radius: px(48.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+pub fn sheet_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0x000000, 0.62),
+            offset: point(px(0.), px(28.)),
+            blur_radius: px(64.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0x000000, 0.32),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(18.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
 }
 
 pub fn glow_shadow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
@@ -34,25 +43,38 @@ pub fn glow_shadow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
     }]
 }
 
-pub const BG_CANVAS: u32 = 0x090B0F;
-pub const BG_SHEET: u32 = 0x10141C;
-pub const BG_LIFT: u32 = 0x151B26;
-pub const BG_TRACK_OFF: u32 = 0x1B2230;
+pub fn knob_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0x000000, 0.45),
+        offset: point(px(0.), px(3.)),
+        blur_radius: px(8.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
 
-pub const HAIRLINE: u32 = 0x171D28;
-pub const HAIRLINE_STRONG: u32 = 0x242E40;
+pub const BG_VOID: u32 = 0x0C0D10;
+pub const BG_DEEP: u32 = 0x111318;
+pub const BG_GLASS: u32 = 0x161921;
+pub const BG_ELEVATED: u32 = 0x1D212C;
+pub const BG_PILL: u32 = 0x242936;
 
-pub const TEXT_PRIMARY: u32 = 0xF3F6FA;
-pub const TEXT_SECONDARY: u32 = 0x8D99AE;
-pub const TEXT_MUTED: u32 = 0x525E73;
+pub const RULE: u32 = 0x1D2028;
+pub const SPECULAR: u32 = 0xFFFFFF;
 
-pub const EMERALD: u32 = 0x10B981;
-pub const EMERALD_BRIGHT: u32 = 0x34D399;
+pub const INK_PRIMARY: u32 = 0xF2F1EE;
+pub const INK_SECONDARY: u32 = 0x9B9DA6;
+pub const INK_MUTED: u32 = 0x5D606B;
 
-pub const AMBER: u32 = 0xF59E0B;
-pub const AMBER_BRIGHT: u32 = 0xFBBF24;
+pub const JADE: u32 = 0x27C492;
+pub const JADE_BRIGHT: u32 = 0x4BE3B2;
+pub const JADE_DEEP: u32 = 0x105D46;
 
-pub const CYAN: u32 = 0x38BDF8;
-pub const CYAN_SOFT: u32 = 0x7DD3FC;
+pub const AMBER: u32 = 0xE29635;
+pub const AMBER_BRIGHT: u32 = 0xF5B962;
+pub const AMBER_DEEP: u32 = 0x59360E;
 
-pub const ROSE_BRIGHT: u32 = 0xFB7185;
+pub const AZURE: u32 = 0x67B7FF;
+pub const AZURE_BRIGHT: u32 = 0x9AD1FF;
+
+pub const CORAL: u32 = 0xF26D7D;

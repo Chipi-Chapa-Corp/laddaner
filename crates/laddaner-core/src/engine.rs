@@ -27,7 +27,7 @@ use crate::tracker::{discover_peers, is_global_ip};
 
 const BLOCK_SIZE: u32 = 16_384;
 const MAX_INFLIGHT_BLOCKS_PER_PEER: usize = 16;
-const RIBBON_BUCKETS: usize = 48;
+const RIBBON_BUCKETS: usize = 96;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TorrentStatus {
@@ -52,6 +52,7 @@ pub struct TorrentSnapshot {
     pub downloaded_bytes: u64,
     pub progress: f32,
     pub speed_bps: f64,
+    pub speed_history_bps: Vec<f64>,
     pub active_peers: usize,
     pub known_peers: usize,
     pub seeders: u32,
@@ -124,6 +125,7 @@ struct ActiveTorrent {
     peer_attempts: HashMap<PeerKey, Instant>,
     bytes_this_window: u64,
     speed_bps: f64,
+    speed_history: VecDeque<f64>,
     last_speed_tick: Instant,
     last_tracker_refresh: Option<Instant>,
     allow_loopback_peers: bool,
@@ -160,6 +162,7 @@ impl ActiveTorrent {
             peer_attempts: HashMap::new(),
             bytes_this_window: 0,
             speed_bps: 0.0,
+            speed_history: VecDeque::from(vec![0.0; 40]),
             last_speed_tick: Instant::now(),
             last_tracker_refresh: None,
             allow_loopback_peers,
@@ -431,6 +434,7 @@ impl ActiveTorrent {
             downloaded_bytes,
             progress,
             speed_bps: self.speed_bps,
+            speed_history_bps: self.speed_history.iter().copied().collect(),
             active_peers: self.active_peers.len(),
             known_peers: self.known_peers.len(),
             seeders: self.seeders,
@@ -860,6 +864,10 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
                     };
                     t.bytes_this_window = 0;
                     t.last_speed_tick = now;
+                    t.speed_history.push_back(t.speed_bps);
+                    while t.speed_history.len() > 40 {
+                        t.speed_history.pop_front();
+                    }
                 }
                 total_speed += t.speed_bps;
 

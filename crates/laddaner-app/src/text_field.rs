@@ -242,13 +242,12 @@ impl Render for TextField {
             .w_full()
             .min_w_0()
             .h(height)
-            .border_b_1()
-            .border_color(if focused {
-                theme::hex(theme::CYAN)
-            } else if self.large {
-                theme::hex_alpha(theme::HAIRLINE_STRONG, 0x00)
-            } else {
-                theme::hex(theme::HAIRLINE_STRONG)
+            .when(!self.large, |el| {
+                el.border_b_1().border_color(if focused {
+                    theme::hex(theme::AZURE)
+                } else {
+                    theme::hex(theme::RULE)
+                })
             })
             .overflow_hidden()
             .cursor_text()
@@ -265,13 +264,13 @@ impl Render for TextField {
                             .h(caret_h)
                             .mr(px(3.))
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::CYAN))
+                            .bg(theme::hex(theme::AZURE))
                     } else {
                         div()
                     })
                     .child(
                         div()
-                            .text_color(theme::hex(theme::TEXT_MUTED))
+                            .text_color(theme::hex(theme::INK_MUTED))
                             .truncate()
                             .child(self.placeholder.clone()),
                     )
@@ -279,22 +278,22 @@ impl Render for TextField {
                 div()
                     .px_1()
                     .rounded(px(3.))
-                    .bg(theme::hex_alpha(theme::CYAN, 0x38))
-                    .text_color(theme::hex(theme::TEXT_PRIMARY))
+                    .bg(theme::hex_alpha(theme::AZURE, 0x38))
+                    .text_color(theme::hex(theme::INK_PRIMARY))
                     .child(display_value)
             } else {
                 div()
                     .flex()
                     .items_center()
                     .w_full()
-                    .text_color(theme::hex(theme::TEXT_PRIMARY))
+                    .text_color(theme::hex(theme::INK_PRIMARY))
                     .child(before)
                     .child(if focused {
                         div()
                             .w(px(2.))
                             .h(caret_h)
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::CYAN))
+                            .bg(theme::hex(theme::AZURE))
                     } else {
                         div()
                     })

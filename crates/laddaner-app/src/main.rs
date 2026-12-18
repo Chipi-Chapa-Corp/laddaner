@@ -1,4 +1,5 @@
 mod app;
+mod graphics;
 mod text_field;
 mod theme;
 mod views;
@@ -34,7 +35,7 @@ fn main() -> Result<()> {
             }),
             titlebar: Some(TitlebarOptions {
                 title: Some("Laddaner".into()),
-                appears_transparent: false,
+                appears_transparent: true,
                 traffic_light_position: None,
             }),
             focus: true,

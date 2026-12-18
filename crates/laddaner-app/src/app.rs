@@ -13,15 +13,9 @@ use laddaner_core::{
     scrape_seeders, search_all_sources, test_source_connection,
 };
 
+use crate::graphics;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActiveTab {
-    Shelf,
-    Discover,
-    Sources,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -31,10 +25,10 @@ pub enum SortOrder {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastTone {
-    Emerald,
-    Cyan,
+    Jade,
+    Azure,
     Amber,
-    Rose,
+    Coral,
 }
 
 #[derive(Debug, Clone)]
@@ -84,9 +78,12 @@ pub struct LaddanerApp {
     pub config_path: PathBuf,
     pub engine: Arc<TorrentEngine>,
     pub snapshot: EngineSnapshot,
-    pub tab: ActiveTab,
+    pub focused_id: Option<String>,
+    pub files_drawer_open: bool,
+    pub spotlight_open: bool,
+    pub sources_open: bool,
+    pub shield_open: bool,
     pub omni_input: Entity<TextField>,
-    pub expanded_files: HashSet<String>,
     pub search_query: String,
     pub search_loading: bool,
     pub search_response: Option<SearchResponse>,
@@ -94,7 +91,6 @@ pub struct LaddanerApp {
     pub search_sort: SortOrder,
     pub preflight: Option<PreflightState>,
     pub preflight_loading: bool,
-    pub shield_open: bool,
     pub self_test_running: bool,
     pub self_test_report: Option<SelfTestReport>,
     pub source_fields: HashMap<String, SourceFieldSet>,
@@ -162,7 +158,7 @@ impl LaddanerApp {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(160))
+                    .timer(Duration::from_millis(140))
                     .await;
                 let keep_going = this
                     .update(cx, |app, cx| {
@@ -181,9 +177,12 @@ impl LaddanerApp {
             config_path,
             engine,
             snapshot,
-            tab: ActiveTab::Shelf,
+            focused_id: None,
+            files_drawer_open: false,
+            spotlight_open: false,
+            sources_open: false,
+            shield_open: false,
             omni_input,
-            expanded_files: HashSet::new(),
             search_query: String::new(),
             search_loading: false,
             search_response: None,
@@ -191,7 +190,6 @@ impl LaddanerApp {
             search_sort: SortOrder::Seeders,
             preflight: None,
             preflight_loading: false,
-            shield_open: false,
             self_test_running: false,
             self_test_report: None,
             source_fields,
@@ -216,16 +214,16 @@ impl LaddanerApp {
                     self.search_response = Some(resp);
                     if total > 0 {
                         self.push_toast(
-                            format!("Found {total} releases across connected sources"),
-                            ToastTone::Cyan,
+                            format!("{total} releases found across connected sources"),
+                            ToastTone::Azure,
                         );
                     } else if errors > 0 {
                         self.push_toast(
-                            "No results yet — check source cookies or mirror in Sources".to_string(),
+                            "Source needs cookie or mirror — open Sources".to_string(),
                             ToastTone::Amber,
                         );
                     } else {
-                        self.push_toast("No matching releases found".to_string(), ToastTone::Amber);
+                        self.push_toast("No matching releases".to_string(), ToastTone::Amber);
                     }
                 }
                 AsyncEvent::PreflightReady {
@@ -233,6 +231,7 @@ impl LaddanerApp {
                     initial_seeders,
                 } => {
                     self.preflight_loading = false;
+                    self.spotlight_open = false;
                     let selected: HashSet<usize> = if self.config.auto_uncheck_junk {
                         meta.default_selected_files().into_iter().collect()
                     } else {
@@ -255,7 +254,8 @@ impl LaddanerApp {
                     if scraping {
                         let tx = self.tx.clone();
                         self.engine.runtime().spawn(async move {
-                            let (seeders, _) = scrape_seeders(info_hash, &trackers, public_only).await;
+                            let (seeders, _) =
+                                scrape_seeders(info_hash, &trackers, public_only).await;
                             let _ = tx.send(AsyncEvent::PreflightSeeders {
                                 info_hash_hex,
                                 seeders,
@@ -276,12 +276,12 @@ impl LaddanerApp {
                 }
                 AsyncEvent::PreflightFailed(msg) => {
                     self.preflight_loading = false;
-                    self.push_toast(msg, ToastTone::Rose);
+                    self.push_toast(msg, ToastTone::Coral);
                 }
                 AsyncEvent::SourceTestDone { source_id, result } => {
                     self.source_testing.remove(&source_id);
                     match &result {
-                        Ok(msg) => self.push_toast(msg.clone(), ToastTone::Emerald),
+                        Ok(msg) => self.push_toast(msg.clone(), ToastTone::Jade),
                         Err(err) => self.push_toast(err.clone(), ToastTone::Amber),
                     }
                     self.source_test_status.insert(source_id, result);
@@ -291,13 +291,13 @@ impl LaddanerApp {
                     match res {
                         Ok(report) => {
                             let tone = if report.passed {
-                                ToastTone::Emerald
+                                ToastTone::Jade
                             } else {
-                                ToastTone::Rose
+                                ToastTone::Coral
                             };
                             let msg = if report.passed {
                                 format!(
-                                    "0 B uploaded verified · {} downloaded · {} frames blocked ({}ms)",
+                                    "0 B uploaded verified · {} · {} frames blocked ({}ms)",
                                     format_bytes(report.downloaded_bytes),
                                     report.blocked_piece_messages
                                         + report.blocked_have_or_bitfield_messages
@@ -307,12 +307,14 @@ impl LaddanerApp {
                                     report.duration_ms
                                 )
                             } else {
-                                "Self-test failed — inspect boundary drawer".to_string()
+                                "Loopback verification failed".to_string()
                             };
                             self.self_test_report = Some(report);
                             self.push_toast(msg, tone);
                         }
-                        Err(err) => self.push_toast(format!("Self-test error: {err}"), ToastTone::Rose),
+                        Err(err) => {
+                            self.push_toast(format!("Self-test error: {err}"), ToastTone::Coral);
+                        }
                     }
                 }
                 AsyncEvent::TorrentFilePicked(path) => {
@@ -323,7 +325,7 @@ impl LaddanerApp {
                     self.save_config();
                     self.push_toast(
                         format!("Save folder → {}", dir.display()),
-                        ToastTone::Cyan,
+                        ToastTone::Azure,
                     );
                 }
             }
@@ -331,12 +333,20 @@ impl LaddanerApp {
 
         let prev_toasts = self.toasts.len();
         self.toasts
-            .retain(|t| t.created_at.elapsed() < Duration::from_millis(3800));
+            .retain(|t| t.created_at.elapsed() < Duration::from_millis(3600));
         if self.toasts.len() != prev_toasts {
             changed = true;
         }
 
         let new_snap = self.engine.snapshot();
+        if self
+            .focused_id
+            .as_ref()
+            .is_none_or(|id| !new_snap.torrents.iter().any(|t| &t.id == id))
+        {
+            self.focused_id = new_snap.torrents.first().map(|t| t.id.clone());
+        }
+
         let has_active = !new_snap.torrents.is_empty()
             || new_snap.total_speed_bps > 0.0
             || self.snapshot.torrents.len() != new_snap.torrents.len()
@@ -354,15 +364,38 @@ impl LaddanerApp {
             tone,
             created_at: Instant::now(),
         });
-        if self.toasts.len() > 3 {
+        if self.toasts.len() > 2 {
             self.toasts.remove(0);
         }
     }
 
     pub fn save_config(&mut self) {
         if let Err(err) = self.config.save(&self.config_path) {
-            self.push_toast(format!("Config save failed: {err}"), ToastTone::Rose);
+            self.push_toast(format!("Config save failed: {err}"), ToastTone::Coral);
         }
+    }
+
+    pub fn open_spotlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sources_open = false;
+        self.shield_open = false;
+        self.spotlight_open = true;
+        let handle = self.omni_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn open_sources(&mut self, cx: &mut Context<Self>) {
+        self.spotlight_open = false;
+        self.shield_open = false;
+        self.sources_open = !self.sources_open;
+        cx.notify();
+    }
+
+    pub fn open_shield(&mut self, cx: &mut Context<Self>) {
+        self.spotlight_open = false;
+        self.sources_open = false;
+        self.shield_open = !self.shield_open;
+        cx.notify();
     }
 
     pub fn toggle_download_only(&mut self, cx: &mut Context<Self>) {
@@ -372,12 +405,12 @@ impl LaddanerApp {
         self.save_config();
         if next {
             self.push_toast(
-                "Download-Only locked · 0 B upload enforced & saved".to_string(),
-                ToastTone::Emerald,
+                "Download-Only locked · 0 B upload active & saved".to_string(),
+                ToastTone::Jade,
             );
         } else {
             self.push_toast(
-                "Download-Only off · standard peer mode saved to config".to_string(),
+                "Standard mode · saved to config.toml".to_string(),
                 ToastTone::Amber,
             );
         }
@@ -388,7 +421,7 @@ impl LaddanerApp {
         self.config.speed_preset = preset;
         self.engine.set_speed_preset(preset);
         self.save_config();
-        self.push_toast(format!("Speed preset → {}", preset.label()), ToastTone::Cyan);
+        self.push_toast(format!("Speed → {}", preset.label()), ToastTone::Azure);
         cx.notify();
     }
 
@@ -402,7 +435,9 @@ impl LaddanerApp {
             return;
         }
         if (input.starts_with("http://") || input.starts_with("https://"))
-            && (input.contains(".torrent") || input.contains("dl.php") || input.contains("download.php"))
+            && (input.contains(".torrent")
+                || input.contains("dl.php")
+                || input.contains("download.php"))
         {
             self.load_torrent_url(&input, cx);
             return;
@@ -472,7 +507,7 @@ impl LaddanerApp {
                 });
             }
             Err(err) => {
-                self.push_toast(format!("Invalid .torrent: {err}"), ToastTone::Rose);
+                self.push_toast(format!("Invalid .torrent: {err}"), ToastTone::Coral);
             }
         }
     }
@@ -481,15 +516,15 @@ impl LaddanerApp {
         let parsed = match MagnetLink::parse(magnet) {
             Ok(m) => m,
             Err(err) => {
-                self.push_toast(format!("Invalid magnet: {err}"), ToastTone::Rose);
+                self.push_toast(format!("Invalid magnet: {err}"), ToastTone::Coral);
                 cx.notify();
                 return;
             }
         };
         self.preflight_loading = true;
         self.push_toast(
-            "Resolving torrent metadata over HTTP (0 peer contact)…".to_string(),
-            ToastTone::Cyan,
+            "Resolving metadata over HTTP (0 peer contact)…".to_string(),
+            ToastTone::Azure,
         );
         let tx = self.tx.clone();
         self.engine.runtime().spawn(async move {
@@ -507,8 +542,7 @@ impl LaddanerApp {
                 }
                 Err(_) => {
                     let _ = tx.send(AsyncEvent::PreflightFailed(
-                        "Magnet isn't cached over HTTP — use Discover or a .torrent file under strict mode"
-                            .to_string(),
+                        "Uncached magnet — search RuTracker/NNM-Club or open a .torrent".to_string(),
                     ));
                 }
             }
@@ -544,7 +578,7 @@ impl LaddanerApp {
             return;
         }
         self.sync_source_fields_into_config(cx);
-        self.tab = ActiveTab::Discover;
+        self.spotlight_open = true;
         self.search_query = trimmed.clone();
         self.search_loading = true;
         self.search_source_filter = None;
@@ -603,14 +637,14 @@ impl LaddanerApp {
             .engine
             .add_torrent(pf.meta, save_dir, selected, pf.sequential)
         {
-            Ok(_) => {
-                self.tab = ActiveTab::Shelf;
+            Ok(id) => {
+                self.focused_id = Some(id);
                 let suffix = if self.config.protection.download_only {
-                    " · 0 B upload"
+                    " · 0 B out"
                 } else {
                     ""
                 };
-                self.push_toast(format!("Pulling {clean}{suffix}"), ToastTone::Emerald);
+                self.push_toast(format!("Pulling {clean}{suffix}"), ToastTone::Jade);
             }
             Err(err) => {
                 self.push_toast(err.to_string(), ToastTone::Amber);
@@ -622,11 +656,13 @@ impl LaddanerApp {
     pub fn start_live_demo(&mut self, cx: &mut Context<Self>) {
         let demo_dir = Config::data_dir().join("demo");
         match self.engine.start_loopback_demo(demo_dir) {
-            Ok(_) => {
-                self.tab = ActiveTab::Shelf;
+            Ok(id) => {
+                self.focused_id = Some(id);
+                self.spotlight_open = false;
+                self.sources_open = false;
                 self.push_toast(
-                    "Live loopback torrent started · 0 B upload verified".to_string(),
-                    ToastTone::Emerald,
+                    "Live stream active · 0 B upload enforced".to_string(),
+                    ToastTone::Jade,
                 );
             }
             Err(err) => {
@@ -667,7 +703,7 @@ impl LaddanerApp {
     pub fn save_sources(&mut self, cx: &mut Context<Self>) {
         self.sync_source_fields_into_config(cx);
         self.save_config();
-        self.push_toast("Sources saved to config.toml".to_string(), ToastTone::Emerald);
+        self.push_toast("Saved to config.toml".to_string(), ToastTone::Jade);
         cx.notify();
     }
 
@@ -675,10 +711,10 @@ impl LaddanerApp {
         self.sync_source_fields_into_config(cx);
         if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
             src.enabled = !src.enabled;
-            let state = if src.enabled { "enabled" } else { "paused" };
+            let state = if src.enabled { "active" } else { "off" };
             let name = src.name.clone();
             self.save_config();
-            self.push_toast(format!("{name} {state}"), ToastTone::Cyan);
+            self.push_toast(format!("{name} · {state}"), ToastTone::Azure);
         }
         cx.notify();
     }
@@ -709,16 +745,12 @@ impl LaddanerApp {
 
     pub fn open_path(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
         if let Err(err) = opener::open(path) {
-            self.push_toast(format!("Could not open {}: {err}", path.display()), ToastTone::Amber);
+            self.push_toast(
+                format!("Could not open {}: {err}", path.display()),
+                ToastTone::Amber,
+            );
             cx.notify();
         }
-    }
-
-    pub fn toggle_expanded_files(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.expanded_files.remove(id) {
-            self.expanded_files.insert(id.to_string());
-        }
-        cx.notify();
     }
 
     pub fn on_root_key_down(
@@ -733,14 +765,19 @@ impl LaddanerApp {
             if self.preflight.is_some() {
                 self.preflight = None;
                 cx.notify();
+            } else if self.spotlight_open {
+                self.spotlight_open = false;
+                cx.notify();
+            } else if self.sources_open {
+                self.sources_open = false;
+                cx.notify();
             } else if self.shield_open {
                 self.shield_open = false;
                 cx.notify();
             }
-        } else if ctrl && ks.key == "k" {
-            let handle = self.omni_input.focus_handle(cx);
-            window.focus(&handle, cx);
-        } else if ctrl && ks.key == "v" && !self.omni_input.focus_handle(cx).is_focused(window) {
+        } else if (ctrl && ks.key == "k") || (ks.key == "/" && !self.sources_open && !self.spotlight_open) {
+            self.open_spotlight(window, cx);
+        } else if ctrl && ks.key == "v" && !self.omni_input.focus_handle(cx).is_focused(window) && !self.sources_open {
             self.paste_from_clipboard(cx);
         }
     }
@@ -757,31 +794,23 @@ impl Render for LaddanerApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::hex(theme::BG_CANVAS))
-            .text_color(theme::hex(theme::TEXT_PRIMARY))
-            .child(self.render_ambient_wash(dl_only))
-            .child(self.render_header(cx))
-            .child(self.render_omni_bar(window, cx))
-            .child(
-                div()
-                    .id("main-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(gpui::px(44.))
-                    .pb(gpui::px(36.))
-                    .child(match self.tab {
-                        ActiveTab::Shelf => self.render_shelf(cx).into_any_element(),
-                        ActiveTab::Discover => self.render_discover(cx).into_any_element(),
-                        ActiveTab::Sources => self.render_sources(cx).into_any_element(),
-                    }),
-            )
-            .child(self.render_footer(cx))
+            .bg(theme::hex(theme::BG_VOID))
+            .text_color(theme::hex(theme::INK_PRIMARY))
+            .child(graphics::ambient_stage_backdrop(dl_only))
+            .child(self.render_horizon_header(cx))
+            .child(self.render_living_stage(window, cx))
+            .child(self.render_whisper_footer(cx))
+            .when(self.spotlight_open, |root| {
+                root.child(self.render_spotlight_overlay(cx))
+            })
+            .when(self.sources_open, |root| {
+                root.child(self.render_sources_sheet(cx))
+            })
             .when(self.shield_open, |root| {
-                root.child(self.render_shield_drawer(cx))
+                root.child(self.render_proof_lens(cx))
             })
             .when(self.preflight.is_some(), |root| {
-                root.child(self.render_preflight_modal(cx))
+                root.child(self.render_preflight_sheet(cx))
             })
             .when(!self.toasts.is_empty(), |root| {
                 root.child(self.render_toasts())
