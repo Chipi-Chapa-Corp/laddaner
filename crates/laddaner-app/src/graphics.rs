@@ -9,15 +9,15 @@ use crate::icons::icon;
 use crate::theme;
 
 pub fn category_artwork(cat: ReleaseCategory, box_size: Pixels, icon_size: Pixels) -> AnyElement {
-    let (c1, c2, svg_path) = match cat {
-        ReleaseCategory::Video => (theme::COBALT, theme::VIOLET, "icons/film.svg"),
-        ReleaseCategory::Audio => (theme::PINK, theme::CORAL, "icons/music.svg"),
-        ReleaseCategory::Game => (theme::JADE, theme::COBALT, "icons/gamepad.svg"),
-        ReleaseCategory::Software => (theme::AMBER, theme::CORAL, "icons/disc.svg"),
-        ReleaseCategory::Archive => (theme::VIOLET, theme::PINK, "icons/archive.svg"),
-        ReleaseCategory::Collection => (theme::COBALT, theme::JADE, "icons/folder.svg"),
+    let (tint, svg_path) = match cat {
+        ReleaseCategory::Video => (theme::STEEL_BRIGHT, "icons/film.svg"),
+        ReleaseCategory::Audio => (theme::AMBER_BRIGHT, "icons/music.svg"),
+        ReleaseCategory::Game => (theme::JADE_BRIGHT, "icons/gamepad.svg"),
+        ReleaseCategory::Software => (theme::INK_PRIMARY, "icons/disc.svg"),
+        ReleaseCategory::Archive => (theme::INK_SECONDARY, "icons/archive.svg"),
+        ReleaseCategory::Collection => (theme::INK_PRIMARY, "icons/folder.svg"),
     };
-    let radius = box_size * 0.28;
+    let radius = box_size * 0.26;
 
     div()
         .flex()
@@ -27,14 +27,14 @@ pub fn category_artwork(cat: ReleaseCategory, box_size: Pixels, icon_size: Pixel
         .h(box_size)
         .rounded(radius)
         .bg(linear_gradient(
-            135.0,
-            linear_color_stop(theme::hsla(c1, 1.0), 0.0),
-            linear_color_stop(theme::hsla(c2, 1.0), 1.0),
+            180.0,
+            linear_color_stop(theme::hsla(theme::BG_KEY_TOP, 1.0), 0.0),
+            linear_color_stop(theme::hsla(theme::BG_KEY_BOT, 1.0), 1.0),
         ))
         .border_t_1()
-        .border_color(theme::hex_alpha(theme::SPECULAR, 0x3A))
-        .shadow(theme::accent_glow(c1, 0.30, px(16.)))
-        .child(icon(svg_path, icon_size, theme::hex(0xFFFFFF)))
+        .border_color(theme::hex_alpha(theme::SPECULAR, 0x1C))
+        .shadow(theme::soft_lift())
+        .child(icon(svg_path, icon_size, theme::hex(tint)))
         .into_any_element()
 }
 
@@ -54,7 +54,7 @@ pub fn velocity_wave_canvas(history: Vec<f64>, idle_mode: bool, c1: u32, c2: u32
                 (0..40)
                     .map(|i| {
                         let t = i as f32 / 39.0;
-                        0.28 + 0.12 * (t * 5.0).sin() + 0.06 * (t * 11.0).cos()
+                        0.26 + 0.10 * (t * 4.8).sin() + 0.05 * (t * 10.5).cos()
                     })
                     .collect()
             } else {
@@ -94,13 +94,13 @@ pub fn velocity_wave_canvas(history: Vec<f64>, idle_mode: bool, c1: u32, c2: u32
             if let Ok(area_path) = area.build() {
                 let area_grad = linear_gradient(
                     180.0,
-                    linear_color_stop(theme::hsla(c1, if idle_mode { 0.16 } else { 0.34 }), 0.0),
-                    linear_color_stop(theme::hsla(c2, 0.02), 1.0),
+                    linear_color_stop(theme::hsla(c1, if idle_mode { 0.12 } else { 0.24 }), 0.0),
+                    linear_color_stop(theme::hsla(c2, 0.0), 1.0),
                 );
                 window.paint_path(area_path, area_grad);
             }
 
-            let mut line = PathBuilder::stroke(if idle_mode { px(1.8) } else { px(2.6) });
+            let mut line = PathBuilder::stroke(if idle_mode { px(1.5) } else { px(2.2) });
             line.move_to(pts[0]);
             for pair in pts.windows(2) {
                 let mid = point((pair[0].x + pair[1].x) * 0.5, (pair[0].y + pair[1].y) * 0.5);
@@ -110,8 +110,8 @@ pub fn velocity_wave_canvas(history: Vec<f64>, idle_mode: bool, c1: u32, c2: u32
             if let Ok(line_path) = line.build() {
                 let line_grad = linear_gradient(
                     90.0,
-                    linear_color_stop(theme::hsla(c1, 0.85), 0.0),
-                    linear_color_stop(theme::hsla(c2, 1.0), 1.0),
+                    linear_color_stop(theme::hsla(c1, 0.70), 0.0),
+                    linear_color_stop(theme::hsla(c2, 0.95), 1.0),
                 );
                 window.paint_path(line_path, line_grad);
             }
@@ -139,9 +139,7 @@ pub fn piece_filmstrip_canvas(ribbon: Vec<u8>, completed: bool, sequential: bool
                 origin: point(x0, track_y),
                 size: size(w, track_h),
             };
-            window.paint_quad(
-                fill(track_bounds, theme::hex(theme::BG_WELL)).corner_radii(px(5.)),
-            );
+            window.paint_quad(fill(track_bounds, theme::hex(theme::BG_WELL)).corner_radii(px(5.)));
 
             let n = ribbon.len();
             let seg_w = w / n as f32;
@@ -188,7 +186,7 @@ pub fn piece_filmstrip_canvas(ribbon: Vec<u8>, completed: bool, sequential: bool
                     } else {
                         linear_gradient(
                             90.0,
-                            linear_color_stop(theme::hsla(theme::COBALT, 1.0), 0.0),
+                            linear_color_stop(theme::hsla(theme::STEEL, 1.0), 0.0),
                             linear_color_stop(theme::hsla(theme::JADE_BRIGHT, 1.0), 1.0),
                         )
                     };
@@ -196,8 +194,8 @@ pub fn piece_filmstrip_canvas(ribbon: Vec<u8>, completed: bool, sequential: bool
                 } else if kind == 2 {
                     let active_grad = linear_gradient(
                         90.0,
-                        linear_color_stop(theme::hsla(theme::JADE_BRIGHT, 0.85), 0.0),
-                        linear_color_stop(theme::hsla(theme::COBALT_BRIGHT, 0.45), 1.0),
+                        linear_color_stop(theme::hsla(theme::JADE_BRIGHT, 0.80), 0.0),
+                        linear_color_stop(theme::hsla(theme::STEEL_BRIGHT, 0.42), 1.0),
                     );
                     window.paint_quad(fill(seg_bounds, active_grad).corner_radii(px(5.)));
                 }
@@ -259,8 +257,12 @@ pub fn large_download_only_switch(enabled: bool) -> AnyElement {
             )
         })
         .border_t_1()
-        .border_color(theme::hex_alpha(theme::SPECULAR, 0x26))
-        .shadow(theme::accent_glow(accent, if enabled { 0.34 } else { 0.14 }, px(14.)))
+        .border_color(theme::hex_alpha(theme::SPECULAR, 0x24))
+        .shadow(theme::accent_glow(
+            accent,
+            if enabled { 0.28 } else { 0.12 },
+            px(12.),
+        ))
         .justify_end()
         .when(!enabled, |el| el.justify_start())
         .child(
@@ -274,7 +276,7 @@ pub fn large_download_only_switch(enabled: bool) -> AnyElement {
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(theme::hsla(0xFFFFFF, 1.0), 0.0),
-                    linear_color_stop(theme::hsla(0xE0E5F0, 1.0), 1.0),
+                    linear_color_stop(theme::hsla(0xE4E4E7, 1.0), 1.0),
                 ))
                 .shadow(theme::knob_shadow())
                 .child(icon(

@@ -117,6 +117,9 @@ impl LaddanerApp {
         let config_path = Config::default_path();
         let config = Config::load_or_create(&config_path).unwrap_or_default();
         let engine = Arc::new(TorrentEngine::start(&config).expect("failed starting engine"));
+        if std::env::var_os("LADDANER_TEST_FIXTURE").is_some_and(|v| v == "1") {
+            let _ = engine.start_loopback_demo(Config::data_dir().join("fixture"));
+        }
         let snapshot = engine.snapshot();
 
         let omni_input = cx.new(|cx| {
@@ -646,25 +649,6 @@ impl LaddanerApp {
                     ""
                 };
                 self.push_toast(format!("Pulling {clean}{suffix}"), ToastTone::Jade);
-            }
-            Err(err) => {
-                self.push_toast(err.to_string(), ToastTone::Amber);
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn start_live_demo(&mut self, cx: &mut Context<Self>) {
-        let demo_dir = Config::data_dir().join("demo");
-        match self.engine.start_loopback_demo(demo_dir) {
-            Ok(id) => {
-                self.focused_id = Some(id);
-                self.stage_mode = StageMode::Focus;
-                self.sources_open = false;
-                self.push_toast(
-                    "Live stream active · 0 B upload enforced".to_string(),
-                    ToastTone::Jade,
-                );
             }
             Err(err) => {
                 self.push_toast(err.to_string(), ToastTone::Amber);

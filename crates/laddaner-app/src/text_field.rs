@@ -244,7 +244,7 @@ impl Render for TextField {
             .h(height)
             .when(!self.large, |el| {
                 el.border_b_1().border_color(if focused {
-                    theme::hex(theme::COBALT)
+                    theme::hex(theme::STEEL_BRIGHT)
                 } else {
                     theme::hex(theme::DIVIDER)
                 })
@@ -264,7 +264,7 @@ impl Render for TextField {
                             .h(caret_h)
                             .mr(px(3.))
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::COBALT))
+                            .bg(theme::hex(theme::INK_PRIMARY))
                     } else {
                         div()
                     })
@@ -278,7 +278,7 @@ impl Render for TextField {
                 div()
                     .px_1()
                     .rounded(px(3.))
-                    .bg(theme::hex_alpha(theme::COBALT, 0x38))
+                    .bg(theme::hex_alpha(theme::STEEL, 0x38))
                     .text_color(theme::hex(theme::INK_PRIMARY))
                     .child(display_value)
             } else {
@@ -293,7 +293,7 @@ impl Render for TextField {
                             .w(px(2.))
                             .h(caret_h)
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::COBALT))
+                            .bg(theme::hex(theme::INK_PRIMARY))
                     } else {
                         div()
                     })

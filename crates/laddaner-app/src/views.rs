@@ -4,8 +4,8 @@ use gpui::{
     linear_gradient, px,
 };
 use laddaner_core::{
-    ReleaseCategory, SearchResult, SpeedPreset, TorrentSnapshot, TorrentStatus, format_bytes,
-    format_eta, format_speed, parse_release,
+    SearchResult, SpeedPreset, TorrentSnapshot, TorrentStatus, format_bytes, format_eta,
+    format_speed, parse_release,
 };
 
 use crate::app::{LaddanerApp, SortOrder, StageMode, ToastTone};
@@ -26,7 +26,7 @@ impl LaddanerApp {
         div()
             .flex()
             .flex_col()
-            .w(px(300.))
+            .w(px(296.))
             .h_full()
             .bg(theme::hex(theme::BG_SIDEBAR))
             .border_r_1()
@@ -52,28 +52,16 @@ impl LaddanerApp {
                                     .w(px(30.))
                                     .h(px(30.))
                                     .rounded(px(9.))
-                                    .bg(linear_gradient(
-                                        135.0,
-                                        linear_color_stop(
-                                            theme::hsla(
-                                                if dl_only { theme::JADE } else { theme::AMBER },
-                                                1.0,
-                                            ),
-                                            0.0,
-                                        ),
-                                        linear_color_stop(
-                                            theme::hsla(
-                                                if dl_only {
-                                                    theme::COBALT
-                                                } else {
-                                                    theme::CORAL
-                                                },
-                                                1.0,
-                                            ),
-                                            1.0,
-                                        ),
-                                    ))
-                                    .child(icon("icons/brand.svg", px(17.), theme::hex(0xFFFFFF))),
+                                    .bg(if dl_only {
+                                        theme::hex(theme::JADE)
+                                    } else {
+                                        theme::hex(theme::AMBER)
+                                    })
+                                    .child(icon(
+                                        "icons/brand.svg",
+                                        px(17.),
+                                        theme::hex(theme::BG_WELL),
+                                    )),
                             )
                             .child(
                                 div()
@@ -87,7 +75,7 @@ impl LaddanerApp {
                         "sb-add-torrent",
                         "icons/file-plus.svg",
                         false,
-                        theme::COBALT,
+                        theme::INK_PRIMARY,
                         cx.listener(|this, _, _, cx| this.pick_torrent_file(cx)),
                     )),
             )
@@ -108,14 +96,14 @@ impl LaddanerApp {
                             .bg(if dl_only {
                                 linear_gradient(
                                     135.0,
-                                    linear_color_stop(theme::hsla(theme::JADE, 0.22), 0.0),
-                                    linear_color_stop(theme::hsla(theme::BG_PANEL, 0.95), 1.0),
+                                    linear_color_stop(theme::hsla(theme::JADE, 0.16), 0.0),
+                                    linear_color_stop(theme::hsla(theme::BG_PANEL, 1.0), 1.0),
                                 )
                             } else {
                                 linear_gradient(
                                     135.0,
-                                    linear_color_stop(theme::hsla(theme::AMBER, 0.22), 0.0),
-                                    linear_color_stop(theme::hsla(theme::BG_PANEL, 0.95), 1.0),
+                                    linear_color_stop(theme::hsla(theme::AMBER, 0.18), 0.0),
+                                    linear_color_stop(theme::hsla(theme::BG_PANEL, 1.0), 1.0),
                                 )
                             })
                             .border_t_1()
@@ -125,7 +113,7 @@ impl LaddanerApp {
                                 } else {
                                     theme::AMBER_BRIGHT
                                 },
-                                0x3A,
+                                0x30,
                             ))
                             .shadow(theme::soft_lift())
                             .child(
@@ -173,114 +161,75 @@ impl LaddanerApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(if self.snapshot.torrents.is_empty() {
+                    .children(self.snapshot.torrents.iter().map(|t| {
+                        let selected = self.stage_mode == StageMode::Focus
+                            && self.focused_id.as_deref() == Some(t.id.as_str());
+                        let tid = t.id.clone();
+                        let pct = (t.progress * 100.0).round() as u32;
+                        let done = t.status == TorrentStatus::Completed;
+
                         div()
+                            .id(SharedString::from(format!("sb-t-{}", t.id)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.focused_id = Some(tid.clone());
+                                this.stage_mode = StageMode::Focus;
+                                cx.notify();
+                            }))
+                            .cursor_pointer()
                             .flex()
-                            .flex_col()
                             .items_center()
-                            .justify_center()
-                            .pt(px(64.))
                             .gap(px(12.))
-                            .child(icon(
-                                "icons/sparkles.svg",
-                                px(26.),
-                                theme::hex(theme::INK_MUTED),
-                            ))
+                            .p(px(10.))
+                            .rounded(px(14.))
+                            .bg(if selected {
+                                theme::hex(theme::BG_PANEL_HOVER)
+                            } else {
+                                theme::hex_alpha(theme::BG_PANEL, 0x00)
+                            })
+                            .hover(|s| s.bg(theme::hex(theme::BG_PANEL)))
+                            .child(category_artwork(t.parsed.category, px(40.), px(19.)))
                             .child(
                                 div()
-                                    .id("sb-demo-btn")
-                                    .on_click(cx.listener(|this, _, _, cx| this.start_live_demo(cx)))
-                                    .cursor_pointer()
-                                    .px(px(14.))
-                                    .h(px(32.))
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .rounded(px(16.))
-                                    .bg(theme::hex(theme::BG_PANEL))
-                                    .hover(|s| s.bg(theme::hex(theme::BG_PANEL_HOVER)))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme::hex(theme::JADE_BRIGHT))
-                                    .child("Try Live Stream"),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .children(self.snapshot.torrents.iter().map(|t| {
-                                let selected = self.stage_mode == StageMode::Focus
-                                    && self.focused_id.as_deref() == Some(t.id.as_str());
-                                let tid = t.id.clone();
-                                let pct = (t.progress * 100.0).round() as u32;
-                                let done = t.status == TorrentStatus::Completed;
-
-                                div()
-                                    .id(SharedString::from(format!("sb-t-{}", t.id)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.focused_id = Some(tid.clone());
-                                        this.stage_mode = StageMode::Focus;
-                                        cx.notify();
-                                    }))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .p(px(10.))
-                                    .rounded(px(14.))
-                                    .bg(if selected {
-                                        theme::hex(theme::BG_PANEL_HOVER)
-                                    } else {
-                                        theme::hex_alpha(theme::BG_PANEL, 0x00)
-                                    })
-                                    .hover(|s| s.bg(theme::hex(theme::BG_PANEL)))
-                                    .child(category_artwork(t.parsed.category, px(40.), px(19.)))
+                                    .flex_col()
+                                    .gap(px(4.))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::hex(theme::INK_PRIMARY))
+                                            .truncate()
+                                            .child(t.parsed.clean_title.clone()),
+                                    )
+                                    .child(
+                                        div()
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(4.))
+                                            .items_center()
+                                            .justify_between()
+                                            .text_xs()
                                             .child(
                                                 div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme::hex(theme::INK_PRIMARY))
-                                                    .truncate()
-                                                    .child(t.parsed.clean_title.clone()),
+                                                    .text_color(if done {
+                                                        theme::hex(theme::JADE_BRIGHT)
+                                                    } else {
+                                                        theme::hex(theme::STEEL_BRIGHT)
+                                                    })
+                                                    .child(if done {
+                                                        "Ready".to_string()
+                                                    } else {
+                                                        format_speed(t.speed_bps)
+                                                    }),
                                             )
                                             .child(
                                                 div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .text_xs()
-                                                    .child(
-                                                        div()
-                                                            .text_color(if done {
-                                                                theme::hex(theme::JADE_BRIGHT)
-                                                            } else {
-                                                                theme::hex(theme::COBALT_BRIGHT)
-                                                            })
-                                                            .child(if done {
-                                                                "Ready".to_string()
-                                                            } else {
-                                                                format_speed(t.speed_bps)
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_color(theme::hex(theme::INK_MUTED))
-                                                            .child(format!("{pct}%")),
-                                                    ),
+                                                    .text_color(theme::hex(theme::INK_MUTED))
+                                                    .child(format!("{pct}%")),
                                             ),
-                                    )
-                            }))
-                            .into_any_element()
-                    }),
+                                    ),
+                            )
+                    })),
             )
             .child(
                 div()
@@ -311,7 +260,7 @@ impl LaddanerApp {
                                     .child(icon(
                                         "icons/globe.svg",
                                         px(15.),
-                                        theme::hex(theme::COBALT_BRIGHT),
+                                        theme::hex(theme::INK_SECONDARY),
                                     ))
                                     .child(
                                         div()
@@ -425,11 +374,7 @@ impl LaddanerApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(linear_gradient(
-                160.0,
-                linear_color_stop(theme::hsla(0x181C2A, 1.0), 0.0),
-                linear_color_stop(theme::hsla(theme::BG_STAGE, 1.0), 0.55),
-            ))
+            .bg(theme::hex(theme::BG_STAGE))
             .child(self.render_stage_search_bar(cx))
             .child(
                 div()
@@ -468,24 +413,17 @@ impl LaddanerApp {
                     .gap(px(12.))
                     .h(px(48.))
                     .px(px(16.))
-                    .rounded(px(16.))
+                    .rounded(px(14.))
                     .bg(theme::hex(theme::BG_PANEL))
                     .border_t_1()
-                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x16))
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x12))
                     .shadow(theme::soft_lift())
                     .child(icon(
                         "icons/search.svg",
                         px(18.),
-                        theme::hex(theme::COBALT_BRIGHT),
+                        theme::hex(theme::INK_SECONDARY),
                     ))
                     .child(div().flex_1().min_w_0().child(self.omni_input.clone()))
-                    .child(self.small_keycap(
-                        "bar-paste",
-                        "icons/magnet.svg",
-                        false,
-                        theme::INK_SECONDARY,
-                        cx.listener(|this, _, _, cx| this.paste_from_clipboard(cx)),
-                    ))
                     .child(
                         div()
                             .id("bar-go")
@@ -498,15 +436,12 @@ impl LaddanerApp {
                             .px(px(16.))
                             .flex()
                             .items_center()
-                            .rounded(px(12.))
-                            .bg(linear_gradient(
-                                135.0,
-                                linear_color_stop(theme::hsla(theme::COBALT, 1.0), 0.0),
-                                linear_color_stop(theme::hsla(theme::VIOLET, 1.0), 1.0),
-                            ))
+                            .rounded(px(10.))
+                            .bg(theme::hex(theme::ACCENT))
+                            .hover(|s| s.opacity(0.9))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::hex(0xFFFFFF))
+                            .text_color(theme::hex(theme::BG_WELL))
                             .child(if busy { "…" } else { "Search" }),
                     ),
             )
@@ -550,12 +485,12 @@ impl LaddanerApp {
                             .items_center()
                             .gap(px(18.))
                             .min_w_0()
-                            .child(category_artwork(t.parsed.category, px(68.), px(30.)))
+                            .child(category_artwork(t.parsed.category, px(64.), px(28.)))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(6.))
+                                    .gap(px(5.))
                                     .min_w_0()
                                     .child(
                                         div()
@@ -567,9 +502,6 @@ impl LaddanerApp {
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(10.))
                                             .text_xs()
                                             .text_color(theme::hex(theme::INK_SECONDARY))
                                             .child(tags.join("  ·  ")),
@@ -587,7 +519,7 @@ impl LaddanerApp {
                                     "stage-seq",
                                     "icons/zap.svg",
                                     t.sequential,
-                                    theme::COBALT,
+                                    theme::STEEL_BRIGHT,
                                     cx.listener(move |this, _, _, cx| {
                                         this.engine.toggle_sequential(&seq_id);
                                         cx.notify();
@@ -604,7 +536,7 @@ impl LaddanerApp {
                                         "icons/pause.svg"
                                     },
                                     paused,
-                                    theme::COBALT,
+                                    theme::INK_PRIMARY,
                                     cx.listener(move |this, _, _, cx| {
                                         this.engine.toggle_pause(&pid);
                                         cx.notify();
@@ -643,10 +575,10 @@ impl LaddanerApp {
                     .flex_col()
                     .gap(px(14.))
                     .p(px(20.))
-                    .rounded(px(20.))
+                    .rounded(px(18.))
                     .bg(theme::hex(theme::BG_PANEL))
                     .border_t_1()
-                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x14))
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x10))
                     .shadow(theme::soft_lift())
                     .child(
                         div()
@@ -708,7 +640,7 @@ impl LaddanerApp {
                                         div()
                                             .text_lg()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(theme::hex(theme::COBALT_BRIGHT))
+                                            .text_color(theme::hex(theme::STEEL_BRIGHT))
                                             .child(format_speed(t.speed_bps)),
                                     )
                                     .child(
@@ -727,17 +659,17 @@ impl LaddanerApp {
                     .child(
                         div()
                             .w_full()
-                            .h(px(96.))
-                            .rounded(px(12.))
+                            .h(px(92.))
+                            .rounded(px(10.))
                             .overflow_hidden()
                             .child(velocity_wave_canvas(
                                 t.speed_history_bps.clone(),
                                 completed || paused,
-                                if completed { theme::JADE } else { theme::COBALT },
+                                if completed { theme::JADE } else { theme::STEEL },
                                 if completed {
                                     theme::JADE_BRIGHT
                                 } else {
-                                    theme::VIOLET
+                                    theme::STEEL_BRIGHT
                                 },
                             )),
                     ),
@@ -755,7 +687,7 @@ impl LaddanerApp {
                         let f_accent = if f.progress >= 0.999 {
                             theme::JADE_BRIGHT
                         } else if f.selected {
-                            theme::COBALT_BRIGHT
+                            theme::STEEL_BRIGHT
                         } else {
                             theme::INK_MUTED
                         };
@@ -861,12 +793,12 @@ impl LaddanerApp {
                 .child(icon(
                     "icons/search.svg",
                     px(20.),
-                    theme::hex(theme::COBALT_BRIGHT),
+                    theme::hex(theme::STEEL_BRIGHT),
                 ))
                 .child(
                     div()
                         .text_base()
-                        .text_color(theme::hex(theme::COBALT_BRIGHT))
+                        .text_color(theme::hex(theme::INK_SECONDARY))
                         .child(format!("Searching \"{}\"…", self.search_query)),
                 )
                 .into_any_element();
@@ -992,93 +924,100 @@ impl LaddanerApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(24.))
-            .pt(px(20.))
+            .gap(px(12.))
+            .pt(px(8.))
             .child(
                 div()
+                    .id("home-open-file")
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_torrent_file(cx)))
+                    .cursor_pointer()
                     .flex()
-                    .gap(px(16.))
-                    .child(self.hero_action_tile(
-                        "home-open-file",
-                        ReleaseCategory::Collection,
-                        "Open .torrent",
-                        "Pick local file",
-                        cx.listener(|this, _, _, cx| this.pick_torrent_file(cx)),
-                    ))
-                    .child(self.hero_action_tile(
-                        "home-paste",
-                        ReleaseCategory::Video,
-                        "Paste Magnet",
-                        "From clipboard",
-                        cx.listener(|this, _, _, cx| this.paste_from_clipboard(cx)),
-                    ))
-                    .child(self.hero_action_tile(
-                        "home-demo",
-                        ReleaseCategory::Game,
-                        "Live 0-Byte Demo",
-                        "4-file stream",
-                        cx.listener(|this, _, _, cx| this.start_live_demo(cx)),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children(self.config.sources.iter().map(|s| {
+                    .items_center()
+                    .justify_between()
+                    .px(px(18.))
+                    .py(px(16.))
+                    .rounded(px(14.))
+                    .bg(theme::hex(theme::BG_PANEL))
+                    .border_t_1()
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x10))
+                    .hover(|s| s.bg(theme::hex(theme::BG_PANEL_HOVER)))
+                    .child(
                         div()
-                            .id(SharedString::from(format!("home-src-{}", s.id)))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_sources(cx)))
-                            .cursor_pointer()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .px(px(18.))
-                            .py(px(14.))
-                            .rounded(px(14.))
-                            .bg(theme::hex(theme::BG_PANEL))
-                            .hover(|st| st.bg(theme::hex(theme::BG_PANEL_HOVER)))
+                            .gap(px(14.))
+                            .child(icon(
+                                "icons/file-plus.svg",
+                                px(20.),
+                                theme::hex(theme::INK_PRIMARY),
+                            ))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .child(icon(
-                                        "icons/globe.svg",
-                                        px(17.),
-                                        theme::hex(if s.enabled {
-                                            theme::COBALT_BRIGHT
-                                        } else {
-                                            theme::INK_MUTED
-                                        }),
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::hex(theme::INK_PRIMARY))
-                                            .child(s.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme::hex(theme::INK_MUTED))
-                                            .child(s.base_url.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(8.))
-                                    .h(px(8.))
-                                    .rounded(px(4.))
-                                    .bg(if s.enabled {
-                                        theme::hex(theme::JADE_BRIGHT)
-                                    } else {
-                                        theme::hex(theme::INK_MUTED)
-                                    }),
-                            )
-                    })),
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::hex(theme::INK_PRIMARY))
+                                    .child("Open .torrent"),
+                            ),
+                    )
+                    .child(icon(
+                        "icons/open.svg",
+                        px(15.),
+                        theme::hex(theme::INK_MUTED),
+                    )),
             )
+            .children(self.config.sources.iter().map(|s| {
+                div()
+                    .id(SharedString::from(format!("home-src-{}", s.id)))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_sources(cx)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .rounded(px(14.))
+                    .bg(theme::hex(theme::BG_PANEL))
+                    .hover(|st| st.bg(theme::hex(theme::BG_PANEL_HOVER)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(icon(
+                                "icons/globe.svg",
+                                px(17.),
+                                theme::hex(if s.enabled {
+                                    theme::INK_SECONDARY
+                                } else {
+                                    theme::INK_MUTED
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::hex(theme::INK_PRIMARY))
+                                    .child(s.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::hex(theme::INK_MUTED))
+                                    .child(s.base_url.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded(px(4.))
+                            .bg(if s.enabled {
+                                theme::hex(theme::JADE_BRIGHT)
+                            } else {
+                                theme::hex(theme::INK_MUTED)
+                            }),
+                    )
+            }))
             .into_any_element()
     }
 
@@ -1103,7 +1042,7 @@ impl LaddanerApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme::hex_alpha(0x070910, 0xB8))
+            .bg(theme::hex_alpha(0x000000, 0xB0))
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1113,10 +1052,10 @@ impl LaddanerApp {
                     .max_h(px(620.))
                     .p(px(28.))
                     .gap(px(18.))
-                    .rounded(px(24.))
+                    .rounded(px(22.))
                     .bg(theme::hex(theme::BG_PANEL))
                     .border_t_1()
-                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x1C))
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x16))
                     .shadow(theme::sheet_shadow())
                     .child(
                         div()
@@ -1131,7 +1070,7 @@ impl LaddanerApp {
                                     .child(icon(
                                         "icons/globe.svg",
                                         px(19.),
-                                        theme::hex(theme::COBALT_BRIGHT),
+                                        theme::hex(theme::INK_PRIMARY),
                                     ))
                                     .child(
                                         div()
@@ -1220,7 +1159,7 @@ impl LaddanerApp {
                                                         SharedString::from(format!("test-{id}")),
                                                         "icons/zap.svg",
                                                         testing,
-                                                        theme::COBALT,
+                                                        theme::STEEL_BRIGHT,
                                                         cx.listener(move |this, _, _, cx| {
                                                             this.test_source(id_test.clone(), cx);
                                                         }),
@@ -1334,14 +1273,7 @@ impl LaddanerApp {
                                     .h(px(38.))
                                     .px(px(20.))
                                     .rounded(px(19.))
-                                    .bg(linear_gradient(
-                                        135.0,
-                                        linear_color_stop(
-                                            theme::hsla(theme::JADE_BRIGHT, 1.0),
-                                            0.0,
-                                        ),
-                                        linear_color_stop(theme::hsla(theme::JADE, 1.0), 1.0),
-                                    ))
+                                    .bg(theme::hex(theme::ACCENT))
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::hex(theme::BG_WELL))
@@ -1377,7 +1309,7 @@ impl LaddanerApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme::hex_alpha(0x070910, 0xA8))
+            .bg(theme::hex_alpha(0x000000, 0xA8))
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1386,10 +1318,10 @@ impl LaddanerApp {
                     .gap(px(22.))
                     .w(px(360.))
                     .p(px(26.))
-                    .rounded(px(24.))
+                    .rounded(px(22.))
                     .bg(theme::hex(theme::BG_PANEL))
                     .border_t_1()
-                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x1C))
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x16))
                     .shadow(theme::sheet_shadow())
                     .child(
                         div()
@@ -1450,7 +1382,7 @@ impl LaddanerApp {
                             .child(self.icon_metric(
                                 "icons/arrow-down.svg",
                                 format_bytes(b.download_piece_payload_bytes),
-                                theme::COBALT_BRIGHT,
+                                theme::STEEL_BRIGHT,
                             ))
                             .child(self.icon_metric(
                                 "icons/shield-check.svg",
@@ -1498,11 +1430,7 @@ impl LaddanerApp {
                             .justify_center()
                             .gap_2()
                             .rounded(px(21.))
-                            .bg(linear_gradient(
-                                135.0,
-                                linear_color_stop(theme::hsla(theme::JADE_BRIGHT, 1.0), 0.0),
-                                linear_color_stop(theme::hsla(theme::JADE, 1.0), 1.0),
-                            ))
+                            .bg(theme::hex(theme::JADE))
                             .hover(|s| s.opacity(0.92))
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1546,7 +1474,7 @@ impl LaddanerApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme::hex_alpha(0x070910, 0xC0))
+            .bg(theme::hex_alpha(0x000000, 0xB8))
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1556,10 +1484,10 @@ impl LaddanerApp {
                     .w(px(620.))
                     .max_h(px(580.))
                     .p(px(28.))
-                    .rounded(px(24.))
+                    .rounded(px(22.))
                     .bg(theme::hex(theme::BG_PANEL))
                     .border_t_1()
-                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x1C))
+                    .border_color(theme::hex_alpha(theme::SPECULAR, 0x16))
                     .shadow(theme::sheet_shadow())
                     .child(
                         div()
@@ -1687,7 +1615,7 @@ impl LaddanerApp {
                                 "preflight-seq-toggle",
                                 "icons/zap.svg",
                                 pf.sequential,
-                                theme::COBALT,
+                                theme::STEEL_BRIGHT,
                                 cx.listener(|this, _, _, cx| {
                                     if let Some(state) = this.preflight.as_mut() {
                                         state.sequential = !state.sequential;
@@ -1709,23 +1637,9 @@ impl LaddanerApp {
                                     .px(px(24.))
                                     .rounded(px(21.))
                                     .bg(if dl_only {
-                                        linear_gradient(
-                                            135.0,
-                                            linear_color_stop(
-                                                theme::hsla(theme::JADE_BRIGHT, 1.0),
-                                                0.0,
-                                            ),
-                                            linear_color_stop(theme::hsla(theme::JADE, 1.0), 1.0),
-                                        )
+                                        theme::hex(theme::JADE)
                                     } else {
-                                        linear_gradient(
-                                            135.0,
-                                            linear_color_stop(
-                                                theme::hsla(theme::AMBER_BRIGHT, 1.0),
-                                                0.0,
-                                            ),
-                                            linear_color_stop(theme::hsla(theme::AMBER, 1.0), 1.0),
-                                        )
+                                        theme::hex(theme::AMBER)
                                     })
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1748,7 +1662,7 @@ impl LaddanerApp {
         };
         let accent = match latest.tone {
             ToastTone::Jade => theme::JADE_BRIGHT,
-            ToastTone::Azure => theme::COBALT_BRIGHT,
+            ToastTone::Azure => theme::STEEL_BRIGHT,
             ToastTone::Amber => theme::AMBER_BRIGHT,
             ToastTone::Coral => theme::CORAL,
         };
@@ -1765,12 +1679,12 @@ impl LaddanerApp {
             .rounded(px(19.))
             .bg(theme::hex(theme::BG_KEY_TOP))
             .border_t_1()
-            .border_color(theme::hex_alpha(theme::SPECULAR, 0x22))
+            .border_color(theme::hex_alpha(theme::SPECULAR, 0x1A))
             .shadow(theme::sheet_shadow())
             .child(
                 div()
-                    .w(px(8.))
-                    .h(px(8.))
+                    .w(px(7.))
+                    .h(px(7.))
                     .rounded(px(4.))
                     .bg(theme::hex(accent)),
             )
@@ -1784,51 +1698,6 @@ impl LaddanerApp {
             .into_any_element()
     }
 
-    fn hero_action_tile(
-        &self,
-        id: &'static str,
-        cat: ReleaseCategory,
-        title: &'static str,
-        sub: &'static str,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    ) -> impl IntoElement {
-        div()
-            .id(id)
-            .on_click(on_click)
-            .cursor_pointer()
-            .flex_1()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .p(px(18.))
-            .rounded(px(18.))
-            .bg(theme::hex(theme::BG_PANEL))
-            .border_t_1()
-            .border_color(theme::hex_alpha(theme::SPECULAR, 0x16))
-            .shadow(theme::soft_lift())
-            .hover(|s| s.bg(theme::hex(theme::BG_PANEL_HOVER)))
-            .child(category_artwork(cat, px(46.), px(22.)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::hex(theme::INK_PRIMARY))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::hex(theme::INK_MUTED))
-                            .child(sub),
-                    ),
-            )
-    }
-
     fn keycap_btn(
         &self,
         id: impl Into<SharedString>,
@@ -1839,7 +1708,6 @@ impl LaddanerApp {
     ) -> AnyElement {
         let bright = match accent {
             theme::JADE => theme::JADE_BRIGHT,
-            theme::COBALT => theme::COBALT_BRIGHT,
             theme::AMBER => theme::AMBER_BRIGHT,
             _ => accent,
         };
@@ -1853,12 +1721,12 @@ impl LaddanerApp {
             .justify_center()
             .w(px(42.))
             .h(px(42.))
-            .rounded(px(14.))
+            .rounded(px(13.))
             .bg(if lit {
                 linear_gradient(
-                    135.0,
-                    linear_color_stop(theme::hsla(accent, 0.35), 0.0),
-                    linear_color_stop(theme::hsla(theme::BG_KEY_BOT, 0.95), 1.0),
+                    180.0,
+                    linear_color_stop(theme::hsla(accent, 0.24), 0.0),
+                    linear_color_stop(theme::hsla(theme::BG_KEY_BOT, 1.0), 1.0),
                 )
             } else {
                 linear_gradient(
@@ -1870,7 +1738,7 @@ impl LaddanerApp {
             .border_t_1()
             .border_color(theme::hex_alpha(
                 theme::SPECULAR,
-                if lit { 0x2C } else { 0x18 },
+                if lit { 0x22 } else { 0x14 },
             ))
             .shadow(theme::soft_lift())
             .hover(|s| {
@@ -1907,7 +1775,7 @@ impl LaddanerApp {
             .h(px(34.))
             .rounded(px(10.))
             .bg(if lit {
-                theme::hex_alpha(accent, 0x28)
+                theme::hex_alpha(accent, 0x24)
             } else {
                 theme::hex(theme::BG_PANEL)
             })
@@ -1945,7 +1813,7 @@ impl LaddanerApp {
                 svg_path,
                 px(14.),
                 theme::hex(if active {
-                    theme::COBALT_BRIGHT
+                    theme::INK_PRIMARY
                 } else {
                     theme::INK_MUTED
                 }),
