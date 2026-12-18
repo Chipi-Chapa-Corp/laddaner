@@ -71,7 +71,7 @@ impl ProtectionConfig {
             public_peers_only: true,
             http_only_metadata: true,
             allow_readonly_ut_metadata: false,
-            max_peers_per_torrent: 12,
+            max_peers_per_torrent: 32,
         }
     }
 

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -384,6 +384,10 @@ async fn announce_http_with_port(
         }
     }
 
+    if let Some(p6) = decoded.dict_get(b"peers6").and_then(BValue::as_bytes) {
+        peers.extend(parse_compact_peers_v6(p6, public_only));
+    }
+
     Ok(TrackerSwarmInfo {
         peers,
         seeders,
@@ -399,6 +403,19 @@ fn parse_compact_peers(raw: &[u8], public_only: bool) -> Vec<SocketAddr> {
         let port = u16::from_be_bytes([chunk[4], chunk[5]]);
         if port > 0 && (!public_only || is_global_ip(IpAddr::V4(ip))) {
             peers.push(SocketAddr::new(IpAddr::V4(ip), port));
+        }
+    }
+    peers
+}
+
+fn parse_compact_peers_v6(raw: &[u8], public_only: bool) -> Vec<SocketAddr> {
+    let mut peers = Vec::new();
+    for chunk in raw.chunks_exact(18) {
+        let octets: [u8; 16] = chunk[..16].try_into().unwrap();
+        let ip = Ipv6Addr::from(octets);
+        let port = u16::from_be_bytes([chunk[16], chunk[17]]);
+        if port > 0 && (!public_only || is_global_ip(IpAddr::V6(ip))) {
+            peers.push(SocketAddr::new(IpAddr::V6(ip), port));
         }
     }
     peers

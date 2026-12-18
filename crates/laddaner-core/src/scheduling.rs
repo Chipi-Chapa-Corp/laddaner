@@ -15,7 +15,7 @@ pub struct PeerActivity {
     pub last_piece_at: Instant,
 }
 
-const RETRY_COOLDOWN: Duration = Duration::from_secs(10);
+const RETRY_COOLDOWN: Duration = Duration::from_secs(45);
 const PATIENT_WAIT: Duration = Duration::from_secs(45);
 const IMPATIENT_WAIT: Duration = Duration::from_secs(8);
 const STALLED_AFTER_PIECE: Duration = Duration::from_secs(30);

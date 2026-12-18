@@ -72,10 +72,10 @@ pub fn m3_switch(enabled: bool, on_primary_surface: bool) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .w(px(56.))
-        .h(px(32.))
+        .w(px(62.))
+        .h(px(36.))
         .p(px(4.))
-        .rounded(px(16.))
+        .rounded(px(18.))
         .bg(theme::hex(track_bg))
         .justify_end()
         .when(!enabled, |el| el.justify_start())
@@ -84,9 +84,9 @@ pub fn m3_switch(enabled: bool, on_primary_surface: bool) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(24.))
-                .h(px(24.))
-                .rounded(px(12.))
+                .w(px(28.))
+                .h(px(28.))
+                .rounded(px(14.))
                 .bg(theme::hex(thumb_bg))
                 .child(icon(
                     if enabled {
@@ -94,7 +94,7 @@ pub fn m3_switch(enabled: bool, on_primary_surface: bool) -> AnyElement {
                     } else {
                         "icons/x.svg"
                     },
-                    px(13.),
+                    px(15.),
                     theme::hex(icon_col),
                 )),
         )
@@ -113,14 +113,14 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 return;
             }
 
-            let track_h = px(14.);
+            let track_h = px(18.);
             let track_y = y0 + (h - track_h) * 0.5;
             let track_bounds = Bounds {
                 origin: point(x0, track_y),
                 size: size(w, track_h),
             };
             window.paint_quad(
-                fill(track_bounds, theme::hex(theme::CONTAINER_HIGH)).corner_radii(px(7.)),
+                fill(track_bounds, theme::hex(theme::CONTAINER_HIGH)).corner_radii(px(9.)),
             );
 
             let n = ribbon.len();
@@ -163,7 +163,7 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 } else {
                     theme::hex(theme::ACCENT_MID)
                 };
-                window.paint_quad(fill(seg_bounds, color).corner_radii(px(7.)));
+                window.paint_quad(fill(seg_bounds, color).corner_radii(px(9.)));
             }
 
             if sequential && !completed {
@@ -189,7 +189,7 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
         },
     )
     .w_full()
-    .h(px(24.))
+    .h(px(28.))
     .into_any_element()
 }
 
