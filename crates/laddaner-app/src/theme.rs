@@ -1,4 +1,4 @@
-use gpui::{BoxShadow, Hsla, Pixels, Rgba, point, px, rgba};
+use gpui::{BoxShadow, Hsla, Rgba, point, px, rgba};
 
 pub fn hex(v: u32) -> Rgba {
     rgba((v << 8) | 0xFF)
@@ -14,83 +14,41 @@ pub fn hsla(v: u32, alpha: f32) -> Hsla {
     c
 }
 
-pub fn sheet_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: hsla(0x000000, 0.56),
-            offset: point(px(0.), px(20.)),
-            blur_radius: px(48.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(0x000000, 0.30),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
-}
-
-pub fn soft_lift() -> Vec<BoxShadow> {
+pub fn dialog_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: hsla(0x000000, 0.30),
-        offset: point(px(0.), px(2.)),
-        blur_radius: px(10.),
+        color: hsla(0x000000, 0.48),
+        offset: point(px(0.), px(16.)),
+        blur_radius: px(40.),
         spread_radius: px(0.),
         inset: false,
     }]
 }
 
-pub fn accent_glow(color: u32, alpha: f32, blur: Pixels) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(color, alpha),
-        offset: point(px(0.), px(2.)),
-        blur_radius: blur,
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
+pub const SURFACE_DIM: u32 = 0x101412;
+pub const SURFACE: u32 = 0x131815;
+pub const CONTAINER_LOW: u32 = 0x191F1B;
+pub const CONTAINER: u32 = 0x1E2521;
+pub const CONTAINER_HIGH: u32 = 0x27302B;
+pub const CONTAINER_HIGHEST: u32 = 0x313B35;
 
-pub fn knob_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0x000000, 0.42),
-        offset: point(px(0.), px(2.)),
-        blur_radius: px(5.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
+pub const OUTLINE: u32 = 0x424E47;
 
-pub const BG_STAGE: u32 = 0x131315;
-pub const BG_SIDEBAR: u32 = 0x18181B;
-pub const BG_PANEL: u32 = 0x1F1F23;
-pub const BG_PANEL_HOVER: u32 = 0x27272C;
-pub const BG_WELL: u32 = 0x101012;
+pub const ON_SURFACE: u32 = 0xE2E9E3;
+pub const ON_SURFACE_VARIANT: u32 = 0xB8C3BB;
+pub const ON_SURFACE_MUTED: u32 = 0x808D84;
 
-pub const BG_KEY_TOP: u32 = 0x2C2C32;
-pub const BG_KEY_BOT: u32 = 0x222227;
-pub const BG_KEY_HOVER_TOP: u32 = 0x35353C;
-pub const BG_KEY_HOVER_BOT: u32 = 0x292930;
+pub const PRIMARY: u32 = 0x9BE5BE;
+pub const ON_PRIMARY: u32 = 0x063822;
+pub const PRIMARY_CONTAINER: u32 = 0x1B5138;
+pub const ON_PRIMARY_CONTAINER: u32 = 0xB7F5D3;
 
-pub const DIVIDER: u32 = 0x26262B;
-pub const SPECULAR: u32 = 0xFFFFFF;
+pub const SECONDARY_CONTAINER: u32 = 0x2F4137;
+pub const ON_SECONDARY_CONTAINER: u32 = 0xD2E7DA;
 
-pub const INK_PRIMARY: u32 = 0xF4F4F5;
-pub const INK_SECONDARY: u32 = 0xA1A1AA;
-pub const INK_MUTED: u32 = 0x676770;
+pub const TERTIARY: u32 = 0xF5BF84;
+pub const ON_TERTIARY: u32 = 0x482904;
+pub const TERTIARY_CONTAINER: u32 = 0x623F17;
+pub const ON_TERTIARY_CONTAINER: u32 = 0xFFDCBA;
 
-pub const JADE: u32 = 0x1FA971;
-pub const JADE_BRIGHT: u32 = 0x34C789;
-pub const JADE_DEEP: u32 = 0x115C3E;
-
-pub const AMBER: u32 = 0xD9822B;
-pub const AMBER_BRIGHT: u32 = 0xF0A34B;
-pub const AMBER_DEEP: u32 = 0x6E3E0D;
-
-pub const ACCENT: u32 = 0xE4E4E7;
-pub const STEEL: u32 = 0x7BA4D9;
-pub const STEEL_BRIGHT: u32 = 0x9BBCE8;
-
-pub const CORAL: u32 = 0xE05D6F;
+pub const ERROR: u32 = 0xFFB4AB;
+pub const ERROR_CONTAINER: u32 = 0x692927;

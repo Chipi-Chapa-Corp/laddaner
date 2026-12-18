@@ -244,9 +244,9 @@ impl Render for TextField {
             .h(height)
             .when(!self.large, |el| {
                 el.border_b_1().border_color(if focused {
-                    theme::hex(theme::STEEL_BRIGHT)
+                    theme::hex(theme::PRIMARY)
                 } else {
-                    theme::hex(theme::DIVIDER)
+                    theme::hex(theme::OUTLINE)
                 })
             })
             .overflow_hidden()
@@ -264,36 +264,36 @@ impl Render for TextField {
                             .h(caret_h)
                             .mr(px(3.))
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::INK_PRIMARY))
+                            .bg(theme::hex(theme::PRIMARY))
                     } else {
                         div()
                     })
                     .child(
                         div()
-                            .text_color(theme::hex(theme::INK_MUTED))
+                            .text_color(theme::hex(theme::ON_SURFACE_MUTED))
                             .truncate()
                             .child(self.placeholder.clone()),
                     )
             } else if self.selected_all {
                 div()
                     .px_1()
-                    .rounded(px(3.))
-                    .bg(theme::hex_alpha(theme::STEEL, 0x38))
-                    .text_color(theme::hex(theme::INK_PRIMARY))
+                    .rounded(px(4.))
+                    .bg(theme::hex(theme::PRIMARY_CONTAINER))
+                    .text_color(theme::hex(theme::ON_PRIMARY_CONTAINER))
                     .child(display_value)
             } else {
                 div()
                     .flex()
                     .items_center()
                     .w_full()
-                    .text_color(theme::hex(theme::INK_PRIMARY))
+                    .text_color(theme::hex(theme::ON_SURFACE))
                     .child(before)
                     .child(if focused {
                         div()
                             .w(px(2.))
                             .h(caret_h)
                             .rounded(px(1.))
-                            .bg(theme::hex(theme::INK_PRIMARY))
+                            .bg(theme::hex(theme::PRIMARY))
                     } else {
                         div()
                     })

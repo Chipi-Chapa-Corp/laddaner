@@ -389,6 +389,36 @@ impl LaddanerApp {
         cx.notify();
     }
 
+    pub fn select_source_for_search(
+        &mut self,
+        source_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .is_some_and(|s| s.enabled);
+        if !enabled {
+            self.open_sources(cx);
+            return;
+        }
+        self.search_source_filter = Some(source_id);
+        self.stage_mode = StageMode::Search;
+        self.sources_open = false;
+        self.shield_open = false;
+        let existing = self.omni_input.read(cx).value().trim().to_string();
+        if !existing.is_empty() {
+            self.run_search(existing, cx);
+        } else {
+            let handle = self.omni_input.focus_handle(cx);
+            window.focus(&handle, cx);
+            cx.notify();
+        }
+    }
+
     pub fn open_sources(&mut self, cx: &mut Context<Self>) {
         self.shield_open = false;
         self.sources_open = !self.sources_open;
@@ -584,9 +614,17 @@ impl LaddanerApp {
         self.stage_mode = StageMode::Search;
         self.search_query = trimmed.clone();
         self.search_loading = true;
-        self.search_source_filter = None;
 
-        let sources = self.config.sources.clone();
+        let sources: Vec<_> = match &self.search_source_filter {
+            Some(only_id) => self
+                .config
+                .sources
+                .iter()
+                .filter(|s| s.enabled && &s.id == only_id)
+                .cloned()
+                .collect(),
+            None => self.config.sources.clone(),
+        };
         let tx = self.tx.clone();
         self.engine.runtime().spawn(async move {
             let response = search_all_sources(&sources, &trimmed).await;
@@ -776,8 +814,8 @@ impl Render for LaddanerApp {
             .relative()
             .flex()
             .size_full()
-            .bg(theme::hex(theme::BG_STAGE))
-            .text_color(theme::hex(theme::INK_PRIMARY))
+            .bg(theme::hex(theme::SURFACE_DIM))
+            .text_color(theme::hex(theme::ON_SURFACE))
             .child(self.render_sidebar(cx))
             .child(self.render_main_stage(window, cx))
             .when(self.sources_open, |root| {
