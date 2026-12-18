@@ -121,6 +121,7 @@ impl LaddanerApp {
             let _ = engine.start_loopback_demo(Config::data_dir().join("fixture"));
         }
         let snapshot = engine.snapshot();
+        let initial_focus = snapshot.torrents.first().map(|t| t.id.clone());
 
         let omni_input = cx.new(|cx| {
             TextField::new(
@@ -184,7 +185,7 @@ impl LaddanerApp {
             config_path,
             engine,
             snapshot,
-            focused_id: None,
+            focused_id: initial_focus,
             stage_mode: StageMode::Focus,
             sources_open: false,
             shield_open: false,

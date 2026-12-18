@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::{self, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -123,6 +123,7 @@ struct ActiveTorrent {
     completed_pieces: Vec<bool>,
     verifying_pieces: HashSet<usize>,
     in_progress: HashMap<usize, PieceBuffer>,
+    checking: bool,
     sequential: bool,
     paused: bool,
     status: TorrentStatus,
@@ -161,6 +162,7 @@ impl ActiveTorrent {
             completed_pieces: vec![false; piece_count],
             verifying_pieces: HashSet::new(),
             in_progress: HashMap::new(),
+            checking: false,
             sequential,
             paused: false,
             status: TorrentStatus::Connecting,
@@ -551,6 +553,228 @@ fn write_verified_piece(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedTorrent {
+    info_hash_hex: String,
+    save_dir: PathBuf,
+    selected_files: Vec<usize>,
+    sequential: bool,
+    paused: bool,
+    completed_hex: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedSession {
+    torrents: Vec<PersistedTorrent>,
+}
+
+fn encode_bitset(bits: &[bool]) -> String {
+    let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            bytes[i / 8] |= 1 << (7 - (i % 8));
+        }
+    }
+    hex::encode(bytes)
+}
+
+fn decode_bitset(hex_str: &str, len: usize) -> Vec<bool> {
+    let Ok(bytes) = hex::decode(hex_str) else {
+        return vec![false; len];
+    };
+    let mut out = vec![false; len];
+    for (i, slot) in out.iter_mut().enumerate() {
+        if let Some(&byte) = bytes.get(i / 8)
+            && (byte & (1 << (7 - (i % 8)))) != 0
+        {
+            *slot = true;
+        }
+    }
+    out
+}
+
+fn torrent_file_path(meta: &TorrentMeta, save_dir: &Path, file: &TorrentFile) -> PathBuf {
+    let mut path = if meta.files.len() > 1 {
+        save_dir.join(sanitize_folder(&meta.name))
+    } else {
+        save_dir.to_path_buf()
+    };
+    for seg in &file.path {
+        path.push(seg);
+    }
+    path
+}
+
+fn has_existing_files_on_disk(
+    meta: &TorrentMeta,
+    save_dir: &Path,
+    selected_files: &HashSet<usize>,
+) -> bool {
+    meta.files.iter().any(|f| {
+        selected_files.contains(&f.index)
+            && f.length > 0
+            && fs::metadata(torrent_file_path(meta, save_dir, f))
+                .is_ok_and(|m| m.len() > 0)
+    })
+}
+
+fn read_piece_from_disk(
+    meta: &TorrentMeta,
+    open_files: &mut HashMap<usize, File>,
+    piece_idx: usize,
+    buf: &mut [u8],
+) -> bool {
+    let piece_start = (piece_idx as u64) * meta.piece_length;
+    let piece_end = piece_start + buf.len() as u64;
+    buf.fill(0);
+    let mut any_non_zero = false;
+
+    for file in &meta.files {
+        if file.length == 0 {
+            continue;
+        }
+        let file_start = file.offset;
+        let file_end = file.offset + file.length;
+        let overlap_start = piece_start.max(file_start);
+        let overlap_end = piece_end.min(file_end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+        let Some(f) = open_files.get_mut(&file.index) else {
+            return false;
+        };
+        let file_offset = overlap_start - file_start;
+        let data_offset = (overlap_start - piece_start) as usize;
+        let read_len = (overlap_end - overlap_start) as usize;
+        if f.seek(SeekFrom::Start(file_offset)).is_err() {
+            return false;
+        }
+        let slice = &mut buf[data_offset..data_offset + read_len];
+        if f.read_exact(slice).is_err() {
+            return false;
+        }
+        if !any_non_zero && slice.iter().any(|&b| b != 0) {
+            any_non_zero = true;
+        }
+    }
+    any_non_zero
+}
+
+fn spawn_disk_verify(
+    inner: Arc<EngineInner>,
+    id: String,
+    meta: TorrentMeta,
+    save_dir: PathBuf,
+    needed_pieces: Vec<bool>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let mut open_files: HashMap<usize, File> = HashMap::new();
+        for file in &meta.files {
+            let path = torrent_file_path(&meta, &save_dir, file);
+            if let Ok(f) = File::open(&path) {
+                open_files.insert(file.index, f);
+            }
+        }
+
+        let piece_count = meta.piece_count();
+        let mut buf = vec![0u8; meta.piece_length as usize];
+        let mut verified_indices = Vec::new();
+        let needed_total = needed_pieces.iter().filter(|&&n| n).count().max(1);
+        let mut scanned = 0usize;
+
+        for idx in 0..piece_count {
+            if !needed_pieces[idx] {
+                continue;
+            }
+            scanned += 1;
+            let psize = meta.piece_size(idx) as usize;
+            if read_piece_from_disk(&meta, &mut open_files, idx, &mut buf[..psize]) {
+                let digest = Sha1::digest(&buf[..psize]);
+                if digest.as_slice() == meta.piece_hashes[idx] {
+                    verified_indices.push(idx);
+                }
+            }
+            if scanned % 64 == 0 || scanned == needed_total {
+                let pct = (scanned * 100) / needed_total;
+                let mut map = inner.torrents.lock().unwrap();
+                if let Some(t) = map.get_mut(&id) {
+                    for &vi in &verified_indices {
+                        if vi < t.completed_pieces.len() {
+                            t.completed_pieces[vi] = true;
+                        }
+                    }
+                    verified_indices.clear();
+                    t.status_detail = format!("Checking files ({pct}%)…");
+                } else {
+                    return;
+                }
+            }
+        }
+
+        {
+            let mut map = inner.torrents.lock().unwrap();
+            if let Some(t) = map.get_mut(&id) {
+                for &vi in &verified_indices {
+                    if vi < t.completed_pieces.len() {
+                        t.completed_pieces[vi] = true;
+                    }
+                }
+                t.checking = false;
+                if t.is_complete() {
+                    t.status = TorrentStatus::Completed;
+                    t.status_detail = "Ready".to_string();
+                    t.speed_bps = 0.0;
+                } else if t.paused {
+                    t.status = TorrentStatus::Paused;
+                    t.status_detail = "Paused".to_string();
+                } else {
+                    t.status = TorrentStatus::Connecting;
+                    t.status_detail = "Querying trackers…".to_string();
+                }
+            }
+        }
+        inner.session_dirty.store(true, Ordering::Release);
+        inner.wake.notify_one();
+    });
+}
+
+fn persist_session_snapshot(inner: &EngineInner) {
+    let Some(data_dir) = inner.data_dir.as_ref() else {
+        return;
+    };
+    let order = inner.order.lock().unwrap().clone();
+    let map = inner.torrents.lock().unwrap();
+    let mut rows = Vec::new();
+    for id in &order {
+        if let Some(t) = map.get(id)
+            && !t.allow_loopback_peers
+        {
+            let mut selected: Vec<usize> = t.selected_files.iter().copied().collect();
+            selected.sort_unstable();
+            rows.push(PersistedTorrent {
+                info_hash_hex: t.meta.info_hash_hex.clone(),
+                save_dir: t.save_dir.clone(),
+                selected_files: selected,
+                sequential: t.sequential,
+                paused: t.paused,
+                completed_hex: encode_bitset(&t.completed_pieces),
+            });
+        }
+    }
+    drop(map);
+
+    let session = PersistedSession { torrents: rows };
+    let Ok(json) = serde_json::to_string_pretty(&session) else {
+        return;
+    };
+    let _ = fs::create_dir_all(data_dir);
+    let target = data_dir.join("session.json");
+    let tmp = data_dir.join("session.json.tmp");
+    if fs::write(&tmp, json).is_ok() {
+        let _ = fs::rename(&tmp, &target);
+    }
+}
+
 pub struct TorrentEngine {
     inner: Arc<EngineInner>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -566,10 +790,16 @@ struct EngineInner {
     peer_tasks: Mutex<HashMap<PeerKey, tokio::task::JoinHandle<()>>>,
     wake: Notify,
     fallback_peer_id: [u8; 20],
+    data_dir: Option<PathBuf>,
+    session_dirty: AtomicBool,
 }
 
 impl TorrentEngine {
     pub fn start(config: &Config) -> Result<Self> {
+        Self::start_with_data_dir(config, Some(Config::data_dir()))
+    }
+
+    pub fn start_with_data_dir(config: &Config, data_dir: Option<PathBuf>) -> Result<Self> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)
@@ -586,14 +816,98 @@ impl TorrentEngine {
             peer_tasks: Mutex::new(HashMap::new()),
             wake: Notify::new(),
             fallback_peer_id: random_peer_id(),
+            data_dir: data_dir.clone(),
+            session_dirty: AtomicBool::new(false),
         });
+
+        let engine = Self {
+            inner: Arc::clone(&inner),
+            runtime: Arc::clone(&runtime),
+        };
+
+        if let Some(dir) = data_dir {
+            engine.restore_session(&dir);
+        }
 
         let supervisor_inner = Arc::clone(&inner);
         runtime.spawn(async move {
             supervisor_loop(supervisor_inner).await;
         });
 
-        Ok(Self { inner, runtime })
+        Ok(engine)
+    }
+
+    fn restore_session(&self, data_dir: &Path) {
+        let session_path = data_dir.join("session.json");
+        let Ok(text) = fs::read_to_string(&session_path) else {
+            return;
+        };
+        let Ok(session) = serde_json::from_str::<PersistedSession>(&text) else {
+            return;
+        };
+
+        for row in session.torrents {
+            let torrent_path = data_dir
+                .join("torrents")
+                .join(format!("{}.torrent", row.info_hash_hex));
+            let Ok(raw) = fs::read(&torrent_path) else {
+                continue;
+            };
+            let Ok(meta) = TorrentMeta::from_bytes(&raw) else {
+                continue;
+            };
+            let id = meta.info_hash_hex.clone();
+            let piece_count = meta.piece_count();
+            let mut active = ActiveTorrent::new(
+                meta.clone(),
+                row.save_dir.clone(),
+                row.selected_files.clone(),
+                row.sequential,
+                false,
+            );
+            active.paused = row.paused;
+            let decoded_bits = if row.completed_hex.is_empty() {
+                vec![false; piece_count]
+            } else {
+                decode_bitset(&row.completed_hex, piece_count)
+            };
+            let has_saved_progress = decoded_bits.iter().any(|&b| b);
+            active.completed_pieces = decoded_bits;
+
+            let needs_verify = !has_saved_progress
+                && has_existing_files_on_disk(&meta, &row.save_dir, &active.selected_files);
+            let needed_for_verify = active.needed_pieces.clone();
+
+            if active.is_complete() {
+                active.status = TorrentStatus::Completed;
+                active.status_detail = "Ready".to_string();
+            } else if needs_verify {
+                active.checking = true;
+                active.status = TorrentStatus::Connecting;
+                active.status_detail = "Checking files (0%)…".to_string();
+            } else if active.paused {
+                active.status = TorrentStatus::Paused;
+                active.status_detail = "Paused".to_string();
+            }
+
+            {
+                let mut map = self.inner.torrents.lock().unwrap();
+                if map.contains_key(&id) {
+                    continue;
+                }
+                map.insert(id.clone(), active);
+            }
+            {
+                let mut order = self.inner.order.lock().unwrap();
+                order.push(id.clone());
+            }
+
+            if needs_verify {
+                let inner_c = Arc::clone(&self.inner);
+                let _guard = self.runtime.enter();
+                spawn_disk_verify(inner_c, id, meta, row.save_dir, needed_for_verify);
+            }
+        }
     }
 
     pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
@@ -733,6 +1047,8 @@ impl TorrentEngine {
         initial_peers: Vec<SocketAddr>,
     ) -> Result<String> {
         let id = meta.info_hash_hex.clone();
+        let meta_for_verify = meta.clone();
+        let save_dir_for_verify = save_dir.clone();
         let mut active = ActiveTorrent::new(
             meta,
             save_dir,
@@ -745,6 +1061,14 @@ impl TorrentEngine {
             active.seeders = active.known_peers.len() as u32;
             active.last_tracker_refresh = Some(Instant::now());
         }
+        let needs_verify =
+            has_existing_files_on_disk(&meta_for_verify, &save_dir_for_verify, &active.selected_files);
+        let needed_for_verify = active.needed_pieces.clone();
+        if needs_verify {
+            active.checking = true;
+            active.status = TorrentStatus::Connecting;
+            active.status_detail = "Checking files (0%)…".to_string();
+        }
         {
             let mut map = self.inner.torrents.lock().unwrap();
             if map.contains_key(&id) {
@@ -755,6 +1079,29 @@ impl TorrentEngine {
         {
             let mut order = self.inner.order.lock().unwrap();
             order.insert(0, id.clone());
+        }
+        if !allow_loopback_peers
+            && let Some(data_dir) = self.inner.data_dir.as_ref()
+            && !meta_for_verify.raw_torrent.is_empty()
+        {
+            let torrents_dir = data_dir.join("torrents");
+            let _ = fs::create_dir_all(&torrents_dir);
+            let _ = fs::write(
+                torrents_dir.join(format!("{id}.torrent")),
+                &meta_for_verify.raw_torrent,
+            );
+            persist_session_snapshot(&self.inner);
+        }
+        if needs_verify {
+            let inner_c = Arc::clone(&self.inner);
+            let _guard = self.runtime.enter();
+            spawn_disk_verify(
+                inner_c,
+                id.clone(),
+                meta_for_verify,
+                save_dir_for_verify,
+                needed_for_verify,
+            );
         }
         self.inner.wake.notify_one();
         Ok(id)
@@ -786,10 +1133,12 @@ impl TorrentEngine {
                 t.paused = !t.paused;
                 if t.paused {
                     t.status = TorrentStatus::Paused;
-                    t.status_detail = "Paused".to_string();
+                    if !t.checking {
+                        t.status_detail = "Paused".to_string();
+                    }
                     t.speed_bps = 0.0;
                     cancel_hash = Some(t.meta.info_hash);
-                } else {
+                } else if !t.checking {
                     t.status = TorrentStatus::Connecting;
                     t.status_detail = "Resuming…".to_string();
                 }
@@ -798,6 +1147,7 @@ impl TorrentEngine {
         if let Some(ih) = cancel_hash {
             self.cancel_peers_for_hash(ih);
         }
+        self.inner.session_dirty.store(true, Ordering::Release);
         self.inner.wake.notify_one();
     }
 
@@ -806,6 +1156,7 @@ impl TorrentEngine {
         if let Some(t) = map.get_mut(id) {
             t.sequential = !t.sequential;
         }
+        self.inner.session_dirty.store(true, Ordering::Release);
     }
 
     pub fn toggle_file_selection(&self, id: &str, file_index: usize) {
@@ -828,6 +1179,7 @@ impl TorrentEngine {
                 t.status_detail = "Pulling newly selected files…".to_string();
             }
         }
+        self.inner.session_dirty.store(true, Ordering::Release);
         self.inner.wake.notify_one();
     }
 
@@ -843,6 +1195,10 @@ impl TorrentEngine {
         if let Some(ih) = removed_hash {
             self.cancel_peers_for_hash(ih);
         }
+        if let Some(data_dir) = self.inner.data_dir.as_ref() {
+            let _ = fs::remove_file(data_dir.join("torrents").join(format!("{id}.torrent")));
+        }
+        persist_session_snapshot(&self.inner);
     }
 
     fn cancel_peers_for_hash(&self, info_hash: [u8; 20]) {
@@ -891,9 +1247,17 @@ impl TorrentEngine {
 }
 
 async fn supervisor_loop(inner: Arc<EngineInner>) {
+    let mut last_session_flush = Instant::now();
     loop {
         let _ = timeout(Duration::from_millis(750), inner.wake.notified()).await;
         let now = Instant::now();
+        if inner.session_dirty.load(Ordering::Acquire)
+            && now.saturating_duration_since(last_session_flush) >= Duration::from_secs(3)
+        {
+            inner.session_dirty.store(false, Ordering::Release);
+            persist_session_snapshot(&inner);
+            last_session_flush = now;
+        }
         let protection = inner.protection.read().await.clone();
 
         let mut need_tracker_refresh: Vec<(String, [u8; 20], u64, Vec<String>, bool)> = Vec::new();
@@ -924,7 +1288,7 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
                 }
                 total_speed += t.speed_bps;
 
-                if t.paused || t.status == TorrentStatus::Completed {
+                if t.paused || t.checking || t.status == TorrentStatus::Completed {
                     continue;
                 }
 
@@ -1375,6 +1739,9 @@ async fn peer_message_loop(
                         if let Some(t) = map.get_mut(&id_w) {
                             t.finish_piece_write(pw.piece_idx, ok);
                         }
+                        if ok {
+                            inner_w.session_dirty.store(true, Ordering::Release);
+                        }
                         inner_w.wake.notify_one();
                     });
                 }
@@ -1416,7 +1783,7 @@ mod tests {
         cfg.download_dir = dir.clone();
         cfg.protection = ProtectionConfig::maximum();
 
-        let engine = TorrentEngine::start(&cfg).unwrap();
+        let engine = TorrentEngine::start_with_data_dir(&cfg, Some(dir.join("data"))).unwrap();
         let rt = Arc::clone(engine.runtime());
 
         let (peer_addr, seeder_handle) = rt.block_on(async {
@@ -1509,6 +1876,62 @@ mod tests {
                 .unwrap()
         });
         assert_eq!(observed_upload, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resumes_existing_verified_pieces_from_disk_and_persists_session() {
+        let dir =
+            std::env::temp_dir().join(format!("laddaner-resume-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let data_dir = dir.join("data");
+
+        let payload: Vec<u8> = (0..65_536u32).map(|i| ((i * 31 + 7) % 251) as u8).collect();
+        let meta = TorrentMeta::build_single_file_fixture(
+            "Partial.Resume.Test.bin",
+            &payload,
+            16_384,
+            "http://127.0.0.1:9/announce",
+        );
+
+        let mut partial = vec![0u8; payload.len()];
+        partial[0..16_384].copy_from_slice(&payload[0..16_384]);
+        partial[32_768..49_152].copy_from_slice(&payload[32_768..49_152]);
+        fs::write(dir.join("Partial.Resume.Test.bin"), &partial).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.download_dir = dir.clone();
+        cfg.protection = ProtectionConfig::maximum();
+
+        let engine = TorrentEngine::start_with_data_dir(&cfg, Some(data_dir.clone())).unwrap();
+        let sel = meta.default_selected_files();
+        let id = engine.add_torrent(meta, dir.clone(), sel, true).unwrap();
+        engine.toggle_pause(&id);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut verified = 0usize;
+        while Instant::now() < deadline {
+            let snap = engine.snapshot();
+            if let Some(t) = snap.torrents.first()
+                && !t.status_detail.starts_with("Checking")
+            {
+                verified = t.completed_pieces;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(verified, 2);
+
+        persist_session_snapshot(&engine.inner);
+        drop(engine);
+
+        let restored = TorrentEngine::start_with_data_dir(&cfg, Some(data_dir)).unwrap();
+        let snap = restored.snapshot();
+        assert_eq!(snap.torrents.len(), 1);
+        assert_eq!(snap.torrents[0].id, id);
+        assert_eq!(snap.torrents[0].completed_pieces, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }
