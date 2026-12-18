@@ -1078,6 +1078,12 @@ impl LaddanerApp {
                         let top_r = if i == 0 { px(28.) } else { px(8.) };
                         let bot_r = if i + 1 == src_count { px(28.) } else { px(8.) };
                         let active_filter = self.search_source_filter.as_deref() == Some(&s.id);
+                        let ready = s.enabled && (!s.requires_auth() || s.has_auth());
+                        let subtitle = if s.requires_auth() && !s.has_auth() {
+                            "Needs session cookie · click to connect".to_string()
+                        } else {
+                            s.base_url.clone()
+                        };
 
                         div()
                             .id(SharedString::from(format!("home-src-{}", s.id)))
@@ -1113,7 +1119,7 @@ impl LaddanerApp {
                                             .w(px(46.))
                                             .h(px(46.))
                                             .rounded(px(23.))
-                                            .bg(if s.enabled {
+                                            .bg(if ready {
                                                 theme::hex(theme::ACCENT_SOFT)
                                             } else {
                                                 theme::hex(theme::CONTAINER_HIGH)
@@ -1121,8 +1127,10 @@ impl LaddanerApp {
                                             .child(icon(
                                                 "icons/globe.svg",
                                                 px(21.),
-                                                theme::hex(if s.enabled {
+                                                theme::hex(if ready {
                                                     theme::ACCENT
+                                                } else if s.requires_auth() && !s.has_auth() {
+                                                    theme::TERTIARY
                                                 } else {
                                                     theme::ON_SURFACE_MUTED
                                                 }),
@@ -1143,8 +1151,14 @@ impl LaddanerApp {
                                             .child(
                                                 div()
                                                     .text_sm()
-                                                    .text_color(theme::hex(theme::ON_SURFACE_MUTED))
-                                                    .child(s.base_url.clone()),
+                                                    .text_color(theme::hex(
+                                                        if s.requires_auth() && !s.has_auth() {
+                                                            theme::TERTIARY
+                                                        } else {
+                                                            theme::ON_SURFACE_MUTED
+                                                        },
+                                                    ))
+                                                    .child(subtitle),
                                             ),
                                     ),
                             )
@@ -1179,7 +1193,7 @@ impl LaddanerApp {
                                     .child(icon(
                                         "icons/search.svg",
                                         px(20.),
-                                        theme::hex(if s.enabled {
+                                        theme::hex(if ready {
                                             theme::ACCENT
                                         } else {
                                             theme::ON_SURFACE_MUTED
@@ -1339,9 +1353,10 @@ impl LaddanerApp {
                                                                 "toggle-src-{id}"
                                                             )))
                                                             .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
+                                                                move |this, _, window, cx| {
                                                                     this.toggle_source_enabled(
                                                                         &id_toggle,
+                                                                        window,
                                                                         cx,
                                                                     );
                                                                 },
@@ -1814,6 +1829,145 @@ impl LaddanerApp {
                                         },
                                     ))
                                     .child("Pull"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub fn render_auth_prompt_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(source_id) = self.auth_prompt_source.as_ref() else {
+            return div().into_any_element();
+        };
+        let source_name = self
+            .config
+            .sources
+            .iter()
+            .find(|s| &s.id == source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "RuTracker".to_string());
+
+        div()
+            .id("auth-prompt-backdrop")
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.auth_prompt_source = None;
+                cx.notify();
+            }))
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::hex_alpha(0x000000, 0xA8))
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .w(px(540.))
+                    .p(px(28.))
+                    .rounded(px(32.))
+                    .bg(theme::hex(theme::CONTAINER_HIGH))
+                    .shadow(theme::dialog_shadow())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(icon(
+                                        "icons/globe.svg",
+                                        px(22.),
+                                        theme::hex(theme::ACCENT),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::hex(theme::ON_SURFACE))
+                                            .child(format!("Connect {source_name}")),
+                                    ),
+                            )
+                            .child(self.m3_icon_btn(
+                                "auth-prompt-close",
+                                "icons/x.svg",
+                                false,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.auth_prompt_source = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .p(px(18.))
+                            .rounded(px(22.))
+                            .bg(theme::hex(theme::CONTAINER))
+                            .child(self.auth_prompt_input.clone())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::hex(theme::ON_SURFACE_MUTED))
+                                    .child("DevTools → rutracker.org → Request Header → Cookie"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .id("auth-prompt-paste")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.paste_into_auth_prompt(cx);
+                                    }))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(48.))
+                                    .px(px(22.))
+                                    .rounded(px(24.))
+                                    .bg(theme::hex(theme::CONTAINER))
+                                    .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::hex(theme::ON_SURFACE))
+                                    .child("Paste"),
+                            )
+                            .child(
+                                div()
+                                    .id("auth-prompt-connect")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_auth_prompt(cx);
+                                    }))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .h(px(48.))
+                                    .px(px(26.))
+                                    .rounded(px(24.))
+                                    .bg(theme::hex(theme::PRIMARY))
+                                    .hover(|s| s.opacity(0.92))
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::hex(theme::ON_PRIMARY))
+                                    .child(icon(
+                                        "icons/check.svg",
+                                        px(18.),
+                                        theme::hex(theme::ON_PRIMARY),
+                                    ))
+                                    .child("Connect"),
                             ),
                     ),
             )

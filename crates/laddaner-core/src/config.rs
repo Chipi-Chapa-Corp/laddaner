@@ -154,6 +154,18 @@ pub struct SourceConfig {
 }
 
 impl SourceConfig {
+    pub fn requires_auth(&self) -> bool {
+        matches!(self.kind, SourceKind::RuTracker)
+    }
+
+    pub fn has_auth(&self) -> bool {
+        match self.kind {
+            SourceKind::RuTracker => !self.cookie.trim().is_empty(),
+            SourceKind::NnmClub => true,
+            SourceKind::Torznab => !self.api_key.trim().is_empty(),
+        }
+    }
+
     pub fn default_sources() -> Vec<Self> {
         vec![
             Self {
@@ -161,7 +173,7 @@ impl SourceConfig {
                 name: "RuTracker".to_string(),
                 kind: SourceKind::RuTracker,
                 base_url: SourceKind::RuTracker.default_url().to_string(),
-                enabled: true,
+                enabled: false,
                 cookie: String::new(),
                 api_key: String::new(),
                 proxy_url: String::new(),

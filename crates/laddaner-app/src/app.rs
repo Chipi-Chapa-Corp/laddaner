@@ -87,6 +87,8 @@ pub struct LaddanerApp {
     pub stage_mode: StageMode,
     pub sources_open: bool,
     pub shield_open: bool,
+    pub auth_prompt_source: Option<String>,
+    pub auth_prompt_input: Entity<TextField>,
     pub omni_input: Entity<TextField>,
     pub search_query: String,
     pub search_loading: bool,
@@ -122,6 +124,25 @@ impl LaddanerApp {
         }
         let snapshot = engine.snapshot();
         let initial_focus = snapshot.torrents.first().map(|t| t.id.clone());
+
+        let auth_prompt_input = cx.new(|cx| {
+            TextField::new(
+                "bb_session=… (paste Cookie header)",
+                "",
+                false,
+                false,
+                cx,
+            )
+        });
+
+        cx.subscribe(
+            &auth_prompt_input,
+            |this, _field, event: &TextFieldEvent, cx| {
+                let TextFieldEvent::Submit(_) = event;
+                this.confirm_auth_prompt(cx);
+            },
+        )
+        .detach();
 
         let omni_input = cx.new(|cx| {
             TextField::new(
@@ -189,6 +210,8 @@ impl LaddanerApp {
             stage_mode: StageMode::Focus,
             sources_open: false,
             shield_open: false,
+            auth_prompt_source: None,
+            auth_prompt_input,
             omni_input,
             search_query: String::new(),
             search_loading: false,
@@ -396,13 +419,20 @@ impl LaddanerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let enabled = self
+        let source = self
             .config
             .sources
             .iter()
             .find(|s| s.id == source_id)
-            .is_some_and(|s| s.enabled);
-        if !enabled {
+            .cloned();
+        let Some(src) = source else {
+            return;
+        };
+        if src.requires_auth() && !src.has_auth() {
+            self.open_auth_prompt(source_id, window, cx);
+            return;
+        }
+        if !src.enabled {
             self.open_sources(cx);
             return;
         }
@@ -410,6 +440,7 @@ impl LaddanerApp {
         self.stage_mode = StageMode::Search;
         self.sources_open = false;
         self.shield_open = false;
+        self.auth_prompt_source = None;
         let existing = self.omni_input.read(cx).value().trim().to_string();
         if !existing.is_empty() {
             self.run_search(existing, cx);
@@ -418,6 +449,69 @@ impl LaddanerApp {
             window.focus(&handle, cx);
             cx.notify();
         }
+    }
+
+    pub fn open_auth_prompt(
+        &mut self,
+        source_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .map(|s| s.cookie.clone())
+            .unwrap_or_default();
+        self.auth_prompt_input.update(cx, |field, cx| {
+            field.set_value(initial, cx);
+        });
+        self.auth_prompt_source = Some(source_id);
+        self.shield_open = false;
+        let handle = self.auth_prompt_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn paste_into_auth_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.push_toast("Clipboard is empty".to_string(), ToastTone::Amber);
+            cx.notify();
+            return;
+        };
+        let cleaned = text.trim().to_string();
+        if !cleaned.is_empty() {
+            self.auth_prompt_input.update(cx, |field, cx| {
+                field.set_value(cleaned, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_auth_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(source_id) = self.auth_prompt_source.clone() else {
+            return;
+        };
+        let value = self.auth_prompt_input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            self.push_toast("Paste a session cookie first".to_string(), ToastTone::Amber);
+            cx.notify();
+            return;
+        }
+        if let Some(fields) = self.source_fields.get(&source_id) {
+            fields.secret.update(cx, |field, cx| {
+                field.set_value(value.clone(), cx);
+            });
+        }
+        if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
+            src.cookie = value;
+            src.enabled = true;
+        }
+        self.auth_prompt_source = None;
+        self.save_config();
+        self.test_source(source_id, cx);
+        cx.notify();
     }
 
     pub fn open_sources(&mut self, cx: &mut Context<Self>) {
@@ -731,8 +825,23 @@ impl LaddanerApp {
         cx.notify();
     }
 
-    pub fn toggle_source_enabled(&mut self, source_id: &str, cx: &mut Context<Self>) {
+    pub fn toggle_source_enabled(
+        &mut self,
+        source_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_source_fields_into_config(cx);
+        let needs_prompt = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .is_some_and(|s| !s.enabled && s.requires_auth() && !s.has_auth());
+        if needs_prompt {
+            self.open_auth_prompt(source_id.to_string(), window, cx);
+            return;
+        }
         if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
             src.enabled = !src.enabled;
             let state = if src.enabled { "active" } else { "off" };
@@ -786,7 +895,10 @@ impl LaddanerApp {
         let ks = &event.keystroke;
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
         if ks.key == "escape" {
-            if self.preflight.is_some() {
+            if self.auth_prompt_source.is_some() {
+                self.auth_prompt_source = None;
+                cx.notify();
+            } else if self.preflight.is_some() {
                 self.preflight = None;
                 cx.notify();
             } else if self.sources_open {
@@ -799,9 +911,16 @@ impl LaddanerApp {
                 self.stage_mode = StageMode::Focus;
                 cx.notify();
             }
-        } else if (ctrl && ks.key == "k") || (ks.key == "/" && !self.sources_open) {
+        } else if (ctrl && ks.key == "k")
+            || (ks.key == "/" && !self.sources_open && self.auth_prompt_source.is_none())
+        {
             self.focus_search(window, cx);
-        } else if ctrl && ks.key == "v" && !self.omni_input.focus_handle(cx).is_focused(window) && !self.sources_open {
+        } else if ctrl
+            && ks.key == "v"
+            && !self.omni_input.focus_handle(cx).is_focused(window)
+            && !self.sources_open
+            && self.auth_prompt_source.is_none()
+        {
             self.paste_from_clipboard(cx);
         }
     }
@@ -827,6 +946,9 @@ impl Render for LaddanerApp {
             })
             .when(self.preflight.is_some(), |root| {
                 root.child(self.render_preflight_sheet(cx))
+            })
+            .when(self.auth_prompt_source.is_some(), |root| {
+                root.child(self.render_auth_prompt_sheet(cx))
             })
             .when(!self.toasts.is_empty(), |root| {
                 root.child(self.render_toasts())
