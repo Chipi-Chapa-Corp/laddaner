@@ -318,7 +318,7 @@ pub async fn run_loopback_self_test() -> Result<SelfTestReport> {
         let (mut sock, _) = listener.accept().await?;
         let mut hs = [0u8; 68];
         sock.read_exact(&mut hs).await?;
-        if &hs[..20] != BT_PROTOCOL || hs[20..28] != [0u8; 8] || &hs[28..48] != &info_hash {
+        if &hs[..20] != BT_PROTOCOL || hs[20..28] != [0u8; 8] || hs[28..48] != info_hash {
             bail!("seeder received invalid or non-stripped handshake");
         }
         let mut reply = [0u8; 68];

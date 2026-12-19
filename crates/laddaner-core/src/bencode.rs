@@ -254,10 +254,8 @@ impl TorrentMeta {
             return Err(BencodeError::InvalidField("pieces"));
         }
         let mut piece_hashes = Vec::with_capacity(pieces_raw.len() / 20);
-        for chunk in pieces_raw.chunks_exact(20) {
-            let mut h = [0u8; 20];
-            h.copy_from_slice(chunk);
-            piece_hashes.push(h);
+        for chunk in pieces_raw.as_chunks::<20>().0 {
+            piece_hashes.push(*chunk);
         }
 
         let mut files = Vec::new();

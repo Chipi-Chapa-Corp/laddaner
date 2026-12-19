@@ -184,7 +184,7 @@ async fn scrape_single(url_str: &str, info_hash: [u8; 20], public_only: bool) ->
 
         let mut buf = [0u8; 2048];
         let n = sock.recv(&mut buf).await?;
-        if n < 16 || &buf[0..4] != &0u32.to_be_bytes() || &buf[4..8] != &tid {
+        if n < 16 || buf[0..4] != 0u32.to_be_bytes() || buf[4..8] != tid {
             bail!("invalid udp scrape connect reply");
         }
         let conn_id = &buf[8..16];
@@ -198,7 +198,7 @@ async fn scrape_single(url_str: &str, info_hash: [u8; 20], public_only: bool) ->
         sock.send(&sreq).await?;
 
         let n = sock.recv(&mut buf).await?;
-        if n < 20 || &buf[0..4] != &2u32.to_be_bytes() || &buf[4..8] != &tid {
+        if n < 20 || buf[0..4] != 2u32.to_be_bytes() || buf[4..8] != tid {
             bail!("invalid udp scrape reply");
         }
         let seeders = u32::from_be_bytes(buf[8..12].try_into().unwrap());
@@ -260,7 +260,7 @@ async fn announce_udp_with_port(
 
     let mut buf = [0u8; 65536];
     let n = sock.recv(&mut buf).await?;
-    if n < 16 || &buf[0..4] != &0u32.to_be_bytes() || &buf[4..8] != &tid {
+    if n < 16 || buf[0..4] != 0u32.to_be_bytes() || buf[4..8] != tid {
         bail!("invalid udp announce connect reply");
     }
     let conn_id = &buf[8..16];
@@ -287,7 +287,7 @@ async fn announce_udp_with_port(
     sock.send(&ann).await?;
 
     let n = sock.recv(&mut buf).await?;
-    if n < 20 || &buf[0..4] != &1u32.to_be_bytes() || &buf[4..8] != &tid {
+    if n < 20 || buf[0..4] != 1u32.to_be_bytes() || buf[4..8] != tid {
         bail!("invalid udp announce response");
     }
     let leechers = u32::from_be_bytes(buf[12..16].try_into().unwrap());
@@ -398,7 +398,7 @@ async fn announce_http_with_port(
 
 fn parse_compact_peers(raw: &[u8], public_only: bool) -> Vec<SocketAddr> {
     let mut peers = Vec::new();
-    for chunk in raw.chunks_exact(6) {
+    for chunk in raw.as_chunks::<6>().0 {
         let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
         let port = u16::from_be_bytes([chunk[4], chunk[5]]);
         if port > 0 && (!public_only || is_global_ip(IpAddr::V4(ip))) {
@@ -410,7 +410,7 @@ fn parse_compact_peers(raw: &[u8], public_only: bool) -> Vec<SocketAddr> {
 
 fn parse_compact_peers_v6(raw: &[u8], public_only: bool) -> Vec<SocketAddr> {
     let mut peers = Vec::new();
-    for chunk in raw.chunks_exact(18) {
+    for chunk in raw.as_chunks::<18>().0 {
         let octets: [u8; 16] = chunk[..16].try_into().unwrap();
         let ip = Ipv6Addr::from(octets);
         let port = u16::from_be_bytes([chunk[16], chunk[17]]);

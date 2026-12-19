@@ -694,7 +694,7 @@ fn spawn_disk_verify(
                     verified_indices.push(idx);
                 }
             }
-            if scanned % 64 == 0 || scanned == needed_total {
+            if scanned.is_multiple_of(64) || scanned == needed_total {
                 let pct = (scanned * 100) / needed_total;
                 let mut map = inner.torrents.lock().unwrap();
                 if let Some(t) = map.get_mut(&id) {
@@ -1260,7 +1260,14 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
         }
         let protection = inner.protection.read().await.clone();
 
-        let mut need_tracker_refresh: Vec<(String, [u8; 20], u64, Vec<String>, bool)> = Vec::new();
+        struct TrackerRefreshTask {
+            id: String,
+            info_hash: [u8; 20],
+            left: u64,
+            trackers: Vec<String>,
+            public_only: bool,
+        }
+        let mut need_tracker_refresh: Vec<TrackerRefreshTask> = Vec::new();
         let mut by_hash: BTreeMap<[u8; 20], Vec<PeerKey>> = BTreeMap::new();
         let mut states: HashMap<PeerKey, PeerActivity> = HashMap::new();
         let mut attempts: HashMap<PeerKey, Instant> = HashMap::new();
@@ -1303,13 +1310,13 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
                 if refresh_due && !t.allow_loopback_peers {
                     t.last_tracker_refresh = Some(now);
                     let left = t.selected_bytes().saturating_sub(t.downloaded_bytes());
-                    need_tracker_refresh.push((
-                        id.clone(),
-                        t.meta.info_hash,
+                    need_tracker_refresh.push(TrackerRefreshTask {
+                        id: id.clone(),
+                        info_hash: t.meta.info_hash,
                         left,
-                        t.meta.trackers.clone(),
-                        protection.public_peers_only,
-                    ));
+                        trackers: t.meta.trackers.clone(),
+                        public_only: protection.public_peers_only,
+                    });
                 }
 
                 let keys: Vec<PeerKey> = t
@@ -1362,7 +1369,14 @@ async fn supervisor_loop(inner: Arc<EngineInner>) {
             }
         }
 
-        for (id, ih, left, trackers, public_only) in need_tracker_refresh {
+        for TrackerRefreshTask {
+            id,
+            info_hash: ih,
+            left,
+            trackers,
+            public_only,
+        } in need_tracker_refresh
+        {
             let urls = tracker_urls_for(&trackers);
             let total_urls = urls.len();
             let remaining_trackers = Arc::new(std::sync::atomic::AtomicUsize::new(total_urls));
@@ -1495,7 +1509,7 @@ async fn run_peer_session(inner: Arc<EngineInner>, id: String, key: PeerKey) -> 
 
     let mut remote_hs = [0u8; 68];
     timeout(Duration::from_secs(6), stream.read_exact(&mut remote_hs)).await??;
-    if &remote_hs[..20] != BT_PROTOCOL || &remote_hs[28..48] != &key.info_hash {
+    if &remote_hs[..20] != BT_PROTOCOL || remote_hs[28..48] != key.info_hash {
         bail!("invalid remote handshake");
     }
 
@@ -1779,9 +1793,11 @@ mod tests {
         );
         let expected_hash = meta.info_hash;
 
-        let mut cfg = Config::default();
-        cfg.download_dir = dir.clone();
-        cfg.protection = ProtectionConfig::maximum();
+        let cfg = Config {
+            download_dir: dir.clone(),
+            protection: ProtectionConfig::maximum(),
+            ..Default::default()
+        };
 
         let engine = TorrentEngine::start_with_data_dir(&cfg, Some(dir.join("data"))).unwrap();
         let rt = Arc::clone(engine.runtime());
@@ -1901,9 +1917,11 @@ mod tests {
         partial[32_768..49_152].copy_from_slice(&payload[32_768..49_152]);
         fs::write(dir.join("Partial.Resume.Test.bin"), &partial).unwrap();
 
-        let mut cfg = Config::default();
-        cfg.download_dir = dir.clone();
-        cfg.protection = ProtectionConfig::maximum();
+        let cfg = Config {
+            download_dir: dir.clone(),
+            protection: ProtectionConfig::maximum(),
+            ..Default::default()
+        };
 
         let engine = TorrentEngine::start_with_data_dir(&cfg, Some(data_dir.clone())).unwrap();
         let sel = meta.default_selected_files();

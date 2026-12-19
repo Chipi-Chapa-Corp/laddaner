@@ -19,8 +19,9 @@ fn main() -> Result<()> {
         )
         .init();
 
+    let initial_arg = std::env::args().nth(1);
     let app = gpui_platform::application().with_assets(LaddanerAssets);
-    app.run(|cx| {
+    app.run(move |cx| {
         let bounds = Bounds::centered(
             None,
             Size {
@@ -45,8 +46,9 @@ fn main() -> Result<()> {
             ..Default::default()
         };
 
-        cx.open_window(options, |window, cx| {
-            cx.new(|cx| LaddanerApp::new(window, cx))
+        let arg = initial_arg.clone();
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| LaddanerApp::new(arg, window, cx))
         })
         .expect("failed opening Laddaner window");
     });

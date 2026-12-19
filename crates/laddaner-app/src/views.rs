@@ -887,8 +887,8 @@ impl LaddanerApp {
             results.retain(|r| &r.source_id == filter);
         }
         match self.search_sort {
-            SortOrder::Seeders => results.sort_by(|a, b| b.seeders.cmp(&a.seeders)),
-            SortOrder::Size => results.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes)),
+            SortOrder::Seeders => results.sort_by_key(|a| std::cmp::Reverse(a.seeders)),
+            SortOrder::Size => results.sort_by_key(|a| std::cmp::Reverse(a.size_bytes)),
         }
 
         if self.search_loading {

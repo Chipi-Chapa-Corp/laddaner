@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Laddaner
+Comment=Download-only-first BitTorrent client
+Exec=laddaner %u
+Icon=laddaner
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+StartupNotify=true
+StartupWMClass=laddaner

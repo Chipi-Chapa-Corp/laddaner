@@ -125,7 +125,7 @@ impl Focusable for LaddanerApp {
 }
 
 impl LaddanerApp {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(initial_arg: Option<String>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_path = Config::default_path();
         let config = Config::load_or_create(&config_path).unwrap_or_default();
         let engine = Arc::new(TorrentEngine::start(&config).expect("failed starting engine"));
@@ -216,7 +216,7 @@ impl LaddanerApp {
         })
         .detach();
 
-        Self {
+        let mut app = Self {
             config,
             config_path,
             engine,
@@ -249,7 +249,11 @@ impl LaddanerApp {
             tx,
             rx,
             root_focus,
+        };
+        if let Some(arg) = initial_arg {
+            app.handle_omni_submit(arg, cx);
         }
+        app
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
