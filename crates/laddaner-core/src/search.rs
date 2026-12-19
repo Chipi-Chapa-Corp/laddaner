@@ -55,6 +55,7 @@ from gi.repository import GLib, Gtk, WebKit
 
 base_url = sys.argv[1].rstrip("/")
 login_url = f"{base_url}/forum/login.php"
+cookie_probe_url = f"{base_url}/forum/tracker.php"
 result = {}
 
 class SignInApp(Gtk.Application):
@@ -78,7 +79,7 @@ class SignInApp(Gtk.Application):
     def poll_cookies(self):
         if self.done:
             return False
-        self.cm.get_cookies(base_url, None, self.on_cookies)
+        self.cm.get_cookies(cookie_probe_url, None, self.on_cookies)
         return True
 
     def on_cookies(self, cm, res):
@@ -88,9 +89,12 @@ class SignInApp(Gtk.Application):
             cookies = cm.get_cookies_finish(res)
         except Exception:
             return
-        pairs = [(c.get_name(), c.get_value()) for c in cookies if c.get_value()]
-        names = {k for k, _ in pairs}
-        if "bb_session" in names:
+        pairs = [
+            (c.get_name(), c.get_value())
+            for c in cookies
+            if c.get_value() and c.get_value() != "deleted"
+        ]
+        if any(k == "bb_session" for k, _ in pairs):
             self.done = True
             result["cookie"] = "; ".join(f"{k}={v}" for k, v in pairs)
             result["user_agent"] = self.view.get_settings().get_user_agent() or ""
@@ -102,6 +106,94 @@ app.run([])
 if "cookie" in result:
     print(json.dumps(result))
 "#;
+
+const SOUP_FETCH_SCRIPT: &str = r#"
+import json, sys, gi
+gi.require_version("Soup", "3.0")
+from gi.repository import Soup
+
+url, cookie, ua = sys.argv[1], sys.argv[2], sys.argv[3]
+session = Soup.Session()
+session.set_timeout(12)
+if ua:
+    session.set_user_agent(ua)
+msg = Soup.Message.new("GET", url)
+hdrs = msg.get_request_headers()
+if cookie:
+    hdrs.append("Cookie", cookie)
+hdrs.append("Accept", "text/html,application/x-bittorrent,*/*")
+data = session.send_and_read(msg, None)
+status = msg.get_status()
+raw = data.get_data() if data else b""
+print(json.dumps({"status": int(status), "body_hex": raw.hex()}))
+"#;
+
+async fn fetch_via_soup(
+    url: &str,
+    cookie: &str,
+    user_agent: &str,
+    proxy_url: &str,
+) -> Result<(u16, Vec<u8>)> {
+    let url = url.to_string();
+    let cookie = cookie.to_string();
+    let ua = if user_agent.trim().is_empty() {
+        DEFAULT_BROWSER_UA.to_string()
+    } else {
+        user_agent.trim().to_string()
+    };
+    let proxy = proxy_url.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg("-c")
+            .arg(SOUP_FETCH_SCRIPT)
+            .arg(&url)
+            .arg(&cookie)
+            .arg(&ua);
+        if !proxy.is_empty() {
+            cmd.env("http_proxy", &proxy).env("https_proxy", &proxy);
+        }
+        let out = cmd.output()?;
+        if !out.status.success() {
+            bail!("Soup fetch failed");
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .ok_or_else(|| anyhow::anyhow!("Empty Soup response"))?;
+        #[derive(Deserialize)]
+        struct SoupResp {
+            status: u16,
+            body_hex: String,
+        }
+        let parsed: SoupResp = serde_json::from_str(line)?;
+        let bytes = hex::decode(&parsed.body_hex)?;
+        Ok((parsed.status, bytes))
+    })
+    .await?
+}
+
+async fn get_rutracker_bytes(
+    client: &reqwest::Client,
+    source: &SourceConfig,
+    url: &str,
+) -> Result<(u16, Vec<u8>)> {
+    let mut req = client.get(url);
+    if !source.cookie.trim().is_empty() {
+        req = req.header("Cookie", source.cookie.trim());
+    }
+    let resp = req.send().await?;
+    let status = resp.status().as_u16();
+    let raw = resp.bytes().await?.to_vec();
+    if status == 403 && !source.cookie.trim().is_empty()
+        && let Ok((soup_status, soup_raw)) =
+            fetch_via_soup(url, source.cookie.trim(), &source.user_agent, &source.proxy_url).await
+    {
+        return Ok((soup_status, soup_raw));
+    }
+    Ok((status, raw))
+}
 
 fn build_client(source: &SourceConfig, timeout_secs: u64) -> Result<reqwest::Client> {
     let ua = if source.user_agent.trim().is_empty() {
@@ -292,19 +384,16 @@ pub async fn test_source_connection(source: &SourceConfig) -> Result<String> {
     match source.kind {
         SourceKind::RuTracker => {
             let url = format!("{base}/forum/tracker.php?nm=ubuntu");
-            let mut req = client.get(&url);
-            if !source.cookie.trim().is_empty() {
-                req = req.header("Cookie", source.cookie.trim());
-            }
-            let resp = req.send().await?;
-            let status = resp.status();
-            let raw = resp.bytes().await?;
+            let (status, raw) = get_rutracker_bytes(&client, source, &url).await?;
             let (html, _, _) = WINDOWS_1251.decode(&raw);
-            if !status.is_success() {
+            if status == 403 {
+                bail!("Session expired or Cloudflare check — Sign in with browser");
+            }
+            if !(200..300).contains(&status) {
                 bail!("HTTP {status}");
             }
             if html.contains("login.php") && !html.contains("tor-tbl") {
-                bail!("Reachable, but needs RuTracker session cookie");
+                bail!("Needs RuTracker sign-in");
             }
             Ok("Connected · RuTracker ready".to_string())
         }
@@ -353,7 +442,22 @@ pub async fn fetch_search_result_meta(
         let cookie = source.map(|s| s.cookie.as_str());
         let proxy = source.map(|s| s.proxy_url.as_str());
         let ua = source.map(|s| s.user_agent.as_str());
-        return fetch_torrent_over_http(url, None, cookie, proxy, ua).await;
+        match fetch_torrent_over_http(url, None, cookie, proxy, ua).await {
+            Ok(meta) => return Ok(meta),
+            Err(err) => {
+                if let Some(src) = source
+                    && src.kind == SourceKind::RuTracker
+                    && !src.cookie.trim().is_empty()
+                    && let Ok((status, raw)) =
+                        fetch_via_soup(url, src.cookie.trim(), &src.user_agent, &src.proxy_url)
+                            .await
+                    && (200..300).contains(&status)
+                {
+                    return Ok(TorrentMeta::from_bytes(&raw)?);
+                }
+                return Err(err);
+            }
+        }
     }
     if let Some(magnet) = result.magnet_url.as_deref() {
         let parsed = crate::bencode::MagnetLink::parse(magnet)?;
@@ -379,18 +483,16 @@ async fn search_rutracker(
     let base = source.base_url.trim().trim_end_matches('/');
     let mut url = Url::parse(&format!("{base}/forum/tracker.php"))?;
     url.query_pairs_mut().append_pair("nm", query);
-    let mut req = client.get(url);
-    if !source.cookie.trim().is_empty() {
-        req = req.header("Cookie", source.cookie.trim());
+    let (status, raw) = get_rutracker_bytes(client, source, url.as_str()).await?;
+    if status == 403 {
+        bail!("RuTracker needs browser sign-in");
     }
-    let resp = req.send().await?;
-    if !resp.status().is_success() {
-        bail!("RuTracker HTTP {}", resp.status());
+    if !(200..300).contains(&status) {
+        bail!("RuTracker HTTP {status}");
     }
-    let raw = resp.bytes().await?;
     let (decoded, _, _) = WINDOWS_1251.decode(&raw);
     if decoded.contains("login.php") && !decoded.contains("tor-tbl") {
-        bail!("RuTracker needs session cookie in Sources");
+        bail!("RuTracker needs sign-in");
     }
     Ok(parse_rutracker_html(&decoded, source))
 }
@@ -847,5 +949,52 @@ mod tests {
         assert_eq!(tz[0].seeders, 88);
         assert_eq!(tz[0].leechers, 6);
         assert_eq!(tz[0].size_bytes, 2_400_000_000);
+    }
+
+    #[tokio::test]
+    async fn login_rutracker_captures_session_cookie_and_reports_cloudflare() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("login_username=gooduser") {
+                    "HTTP/1.1 302 Found\r\nSet-Cookie: bb_session=0-999-test; path=/forum/\r\nLocation: index.php\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if req.contains("login_username=cfuser") {
+                    "HTTP/1.1 403 Forbidden\r\ncf-mitigated: challenge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nwrong pass"
+                };
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut src = SourceConfig::default_sources()[0].clone();
+        src.base_url = format!("http://{addr}");
+
+        let (cookie, ua) = login_rutracker(&src, "gooduser", "secret123").await.unwrap();
+        assert!(cookie.contains("bb_session=0-999-test"));
+        assert!(!ua.is_empty());
+
+        let cf_err = login_rutracker(&src, "cfuser", "secret123")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(cf_err.contains("Cloudflare"));
+
+        let bad_err = login_rutracker(&src, "baduser", "wrong")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_err.contains("Invalid"));
+
+        server.await.unwrap();
     }
 }
