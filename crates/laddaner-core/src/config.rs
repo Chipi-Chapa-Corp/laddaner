@@ -148,6 +148,8 @@ pub struct SourceConfig {
     #[serde(default)]
     pub cookie: String,
     #[serde(default)]
+    pub user_agent: String,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default)]
     pub proxy_url: String,
@@ -175,6 +177,7 @@ impl SourceConfig {
                 base_url: SourceKind::RuTracker.default_url().to_string(),
                 enabled: false,
                 cookie: String::new(),
+                user_agent: String::new(),
                 api_key: String::new(),
                 proxy_url: String::new(),
             },
@@ -185,6 +188,7 @@ impl SourceConfig {
                 base_url: SourceKind::NnmClub.default_url().to_string(),
                 enabled: true,
                 cookie: String::new(),
+                user_agent: String::new(),
                 api_key: String::new(),
                 proxy_url: String::new(),
             },
@@ -195,6 +199,7 @@ impl SourceConfig {
                 base_url: SourceKind::Torznab.default_url().to_string(),
                 enabled: false,
                 cookie: String::new(),
+                user_agent: String::new(),
                 api_key: String::new(),
                 proxy_url: String::new(),
             },

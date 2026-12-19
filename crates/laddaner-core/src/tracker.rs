@@ -438,10 +438,14 @@ pub async fn fetch_torrent_over_http(
     expected_info_hash: Option<[u8; 20]>,
     cookie: Option<&str>,
     proxy_url: Option<&str>,
+    user_agent: Option<&str>,
 ) -> Result<TorrentMeta> {
+    let ua = user_agent
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0");
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) Laddaner/0.1");
+        .user_agent(ua);
     if let Some(proxy) = proxy_url.filter(|s| !s.trim().is_empty()) {
         builder = builder.proxy(reqwest::Proxy::all(proxy)?);
     }
@@ -477,7 +481,7 @@ pub async fn resolve_magnet_via_http_cache(info_hash: [u8; 20]) -> Result<Torren
     ];
     let mut last_err = anyhow!("torrent metadata unavailable over HTTP cache");
     for url in candidates {
-        match fetch_torrent_over_http(&url, Some(info_hash), None, None).await {
+        match fetch_torrent_over_http(&url, Some(info_hash), None, None, None).await {
             Ok(meta) => return Ok(meta),
             Err(err) => last_err = err,
         }

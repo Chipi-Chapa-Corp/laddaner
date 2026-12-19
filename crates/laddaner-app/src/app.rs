@@ -9,8 +9,9 @@ use gpui::{Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div};
 use laddaner_core::{
     Config, EngineSnapshot, MagnetLink, SearchResponse, SearchResult, SelfTestReport, SourceKind,
     SpeedPreset, TorrentEngine, TorrentMeta, fetch_search_result_meta, fetch_torrent_over_http,
-    format_bytes, parse_release, resolve_magnet_via_http_cache, run_loopback_self_test,
-    scrape_seeders, search_all_sources, test_source_connection,
+    format_bytes, login_rutracker, parse_release, resolve_magnet_via_http_cache,
+    run_loopback_self_test, scrape_seeders, search_all_sources, sign_in_via_browser,
+    test_source_connection,
 };
 
 use crate::text_field::{TextField, TextFieldEvent};
@@ -73,6 +74,10 @@ pub enum AsyncEvent {
         source_id: String,
         result: Result<String, String>,
     },
+    AuthCompleted {
+        source_id: String,
+        result: Result<(String, String), String>,
+    },
     SelfTestDone(Result<SelfTestReport, String>),
     TorrentFilePicked(PathBuf),
     FolderPicked(PathBuf),
@@ -88,7 +93,12 @@ pub struct LaddanerApp {
     pub sources_open: bool,
     pub shield_open: bool,
     pub auth_prompt_source: Option<String>,
+    pub auth_user_input: Entity<TextField>,
+    pub auth_pass_input: Entity<TextField>,
     pub auth_prompt_input: Entity<TextField>,
+    pub auth_manual_cookie: bool,
+    pub auth_busy: bool,
+    pub auth_error: Option<String>,
     pub omni_input: Entity<TextField>,
     pub search_query: String,
     pub search_loading: bool,
@@ -125,15 +135,20 @@ impl LaddanerApp {
         let snapshot = engine.snapshot();
         let initial_focus = snapshot.torrents.first().map(|t| t.id.clone());
 
+        let auth_user_input = cx.new(|cx| TextField::new("Username", "", false, false, cx));
+        let auth_pass_input = cx.new(|cx| TextField::new("Password", "", true, false, cx));
         let auth_prompt_input = cx.new(|cx| {
-            TextField::new(
-                "bb_session=… (paste Cookie header)",
-                "",
-                false,
-                false,
-                cx,
-            )
+            TextField::new("bb_session=… (Cookie header)", "", false, false, cx)
         });
+
+        cx.subscribe(
+            &auth_pass_input,
+            |this, _field, event: &TextFieldEvent, cx| {
+                let TextFieldEvent::Submit(_) = event;
+                this.submit_password_signin(cx);
+            },
+        )
+        .detach();
 
         cx.subscribe(
             &auth_prompt_input,
@@ -211,7 +226,12 @@ impl LaddanerApp {
             sources_open: false,
             shield_open: false,
             auth_prompt_source: None,
+            auth_user_input,
+            auth_pass_input,
             auth_prompt_input,
+            auth_manual_cookie: false,
+            auth_busy: false,
+            auth_error: None,
             omni_input,
             search_query: String::new(),
             search_loading: false,
@@ -314,6 +334,36 @@ impl LaddanerApp {
                         Err(err) => self.push_toast(err.clone(), ToastTone::Amber),
                     }
                     self.source_test_status.insert(source_id, result);
+                }
+                AsyncEvent::AuthCompleted { source_id, result } => {
+                    self.auth_busy = false;
+                    match result {
+                        Ok((cookie, user_agent)) => {
+                            if let Some(fields) = self.source_fields.get(&source_id) {
+                                fields.secret.update(cx, |field, cx| {
+                                    field.set_value(cookie.clone(), cx);
+                                });
+                            }
+                            if let Some(src) =
+                                self.config.sources.iter_mut().find(|s| s.id == source_id)
+                            {
+                                src.cookie = cookie;
+                                if !user_agent.trim().is_empty() {
+                                    src.user_agent = user_agent;
+                                }
+                                src.enabled = true;
+                            }
+                            self.auth_prompt_source = None;
+                            self.auth_error = None;
+                            self.save_config();
+                            self.push_toast("RuTracker connected".to_string(), ToastTone::Jade);
+                            self.test_source(source_id, cx);
+                        }
+                        Err(err) => {
+                            self.auth_error = Some(err.clone());
+                            self.push_toast(err, ToastTone::Amber);
+                        }
+                    }
                 }
                 AsyncEvent::SelfTestDone(res) => {
                     self.self_test_running = false;
@@ -467,9 +517,83 @@ impl LaddanerApp {
         self.auth_prompt_input.update(cx, |field, cx| {
             field.set_value(initial, cx);
         });
+        self.auth_pass_input.update(cx, |field, cx| {
+            field.set_value(String::new(), cx);
+        });
         self.auth_prompt_source = Some(source_id);
+        self.auth_manual_cookie = false;
+        self.auth_busy = false;
+        self.auth_error = None;
         self.shield_open = false;
-        let handle = self.auth_prompt_input.focus_handle(cx);
+        let handle = self.auth_user_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn start_browser_signin(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy {
+            return;
+        }
+        let Some(source_id) = self.auth_prompt_source.clone() else {
+            return;
+        };
+        let Some(src) = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.auth_busy = true;
+        self.auth_error = None;
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            let result = sign_in_via_browser(&src).await.map_err(|e| e.to_string());
+            let _ = tx.send(AsyncEvent::AuthCompleted { source_id, result });
+        });
+        cx.notify();
+    }
+
+    pub fn submit_password_signin(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy {
+            return;
+        }
+        let Some(source_id) = self.auth_prompt_source.clone() else {
+            return;
+        };
+        let Some(src) = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+        else {
+            return;
+        };
+        let user = self.auth_user_input.read(cx).value().to_string();
+        let pass = self.auth_pass_input.read(cx).value().to_string();
+        self.auth_busy = true;
+        self.auth_error = None;
+        let tx = self.tx.clone();
+        self.engine.runtime().spawn(async move {
+            let result = login_rutracker(&src, &user, &pass)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AsyncEvent::AuthCompleted { source_id, result });
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_auth_manual_cookie(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auth_manual_cookie = !self.auth_manual_cookie;
+        self.auth_error = None;
+        let handle = if self.auth_manual_cookie {
+            self.auth_prompt_input.focus_handle(cx)
+        } else {
+            self.auth_user_input.focus_handle(cx)
+        };
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -683,7 +807,7 @@ impl LaddanerApp {
         let url_owned = url.to_string();
         let tx = self.tx.clone();
         self.engine.runtime().spawn(async move {
-            match fetch_torrent_over_http(&url_owned, None, None, None).await {
+            match fetch_torrent_over_http(&url_owned, None, None, None, None).await {
                 Ok(meta) => {
                     let _ = tx.send(AsyncEvent::PreflightReady {
                         meta,

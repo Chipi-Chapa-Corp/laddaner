@@ -44,14 +44,204 @@ pub struct SearchResponse {
     pub outcomes: Vec<SourceSearchOutcome>,
 }
 
+const DEFAULT_BROWSER_UA: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+
+const WEBKIT_SIGNIN_SCRIPT: &str = r#"
+import json, sys, gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("WebKit", "6.0")
+from gi.repository import GLib, Gtk, WebKit
+
+base_url = sys.argv[1].rstrip("/")
+login_url = f"{base_url}/forum/login.php"
+result = {}
+
+class SignInApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=None)
+        self.done = False
+
+    def do_activate(self):
+        win = Gtk.ApplicationWindow(application=self)
+        win.set_title("Sign in to RuTracker")
+        win.set_default_size(520, 680)
+        session = WebKit.NetworkSession.new_ephemeral()
+        self.cm = session.get_cookie_manager()
+        self.view = WebKit.WebView(network_session=session)
+        self.view.load_uri(login_url)
+        win.set_child(self.view)
+        win.present()
+        self.win = win
+        GLib.timeout_add(500, self.poll_cookies)
+
+    def poll_cookies(self):
+        if self.done:
+            return False
+        self.cm.get_cookies(base_url, None, self.on_cookies)
+        return True
+
+    def on_cookies(self, cm, res):
+        if self.done:
+            return
+        try:
+            cookies = cm.get_cookies_finish(res)
+        except Exception:
+            return
+        pairs = [(c.get_name(), c.get_value()) for c in cookies if c.get_value()]
+        names = {k for k, _ in pairs}
+        if "bb_session" in names:
+            self.done = True
+            result["cookie"] = "; ".join(f"{k}={v}" for k, v in pairs)
+            result["user_agent"] = self.view.get_settings().get_user_agent() or ""
+            self.win.close()
+            self.quit()
+
+app = SignInApp()
+app.run([])
+if "cookie" in result:
+    print(json.dumps(result))
+"#;
+
 fn build_client(source: &SourceConfig, timeout_secs: u64) -> Result<reqwest::Client> {
+    let ua = if source.user_agent.trim().is_empty() {
+        DEFAULT_BROWSER_UA
+    } else {
+        source.user_agent.trim()
+    };
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0");
+        .user_agent(ua);
     if !source.proxy_url.trim().is_empty() {
         builder = builder.proxy(reqwest::Proxy::all(source.proxy_url.trim())?);
     }
     Ok(builder.build()?)
+}
+
+fn form_encode_cp1251(text: &str) -> String {
+    let (bytes, _, _) = WINDOWS_1251.encode(text);
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for &b in bytes.as_ref() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'*') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub async fn login_rutracker(
+    source: &SourceConfig,
+    username: &str,
+    password: &str,
+) -> Result<(String, String)> {
+    let user = username.trim();
+    if user.is_empty() || password.is_empty() {
+        bail!("Enter username and password");
+    }
+    let ua = if source.user_agent.trim().is_empty() {
+        DEFAULT_BROWSER_UA
+    } else {
+        source.user_agent.trim()
+    };
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(ua);
+    if !source.proxy_url.trim().is_empty() {
+        builder = builder.proxy(reqwest::Proxy::all(source.proxy_url.trim())?);
+    }
+    let client = builder.build()?;
+    let base = source.base_url.trim().trim_end_matches('/');
+    let url = format!("{base}/forum/login.php");
+    let body = format!(
+        "login_username={}&login_password={}&login=%C2%F5%EE%E4",
+        form_encode_cp1251(user),
+        form_encode_cp1251(password),
+    );
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Referer", &url)
+        .body(body)
+        .send()
+        .await?;
+
+    let status = resp.status();
+    let cf_challenge = resp
+        .headers()
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("challenge"));
+    if status.as_u16() == 403 && cf_challenge {
+        bail!("Cloudflare check active — click Sign in with browser");
+    }
+
+    let mut cookies = Vec::new();
+    for val in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        if let Ok(s) = val.to_str()
+            && let Some(pair) = s.split(';').next()
+            && pair.contains('=')
+        {
+            cookies.push(pair.trim().to_string());
+        }
+    }
+    let has_session = cookies
+        .iter()
+        .any(|c| c.starts_with("bb_session=") && !c.ends_with("=deleted") && !c.ends_with('='));
+    if has_session {
+        return Ok((cookies.join("; "), ua.to_string()));
+    }
+
+    let raw = resp.bytes().await.unwrap_or_default();
+    let (html, _, _) = WINDOWS_1251.decode(&raw);
+    if html.contains("cap_sid") || html.contains("captcha") {
+        bail!("Captcha required — click Sign in with browser");
+    }
+    if status.as_u16() == 403 {
+        bail!("HTTP 403 — click Sign in with browser");
+    }
+    bail!("Invalid username or password")
+}
+
+pub async fn sign_in_via_browser(source: &SourceConfig) -> Result<(String, String)> {
+    let base = source.base_url.trim().trim_end_matches('/').to_string();
+    let proxy = source.proxy_url.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg("-c").arg(WEBKIT_SIGNIN_SCRIPT).arg(&base);
+        if !proxy.is_empty() {
+            cmd.env("http_proxy", &proxy).env("https_proxy", &proxy);
+        }
+        let output = cmd.output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "Browser sign-in failed: {}",
+                err.lines().last().unwrap_or("WebKit unavailable")
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .ok_or_else(|| anyhow::anyhow!("Sign-in cancelled"))?;
+        #[derive(Deserialize)]
+        struct BrowserResult {
+            cookie: String,
+            user_agent: String,
+        }
+        let parsed: BrowserResult = serde_json::from_str(line)?;
+        if parsed.cookie.trim().is_empty() {
+            bail!("No session cookie captured");
+        }
+        Ok((parsed.cookie, parsed.user_agent))
+    })
+    .await?
 }
 
 pub async fn search_all_sources(sources: &[SourceConfig], query: &str) -> SearchResponse {
@@ -162,7 +352,8 @@ pub async fn fetch_search_result_meta(
     if let Some(url) = result.download_url.as_deref() {
         let cookie = source.map(|s| s.cookie.as_str());
         let proxy = source.map(|s| s.proxy_url.as_str());
-        return fetch_torrent_over_http(url, None, cookie, proxy).await;
+        let ua = source.map(|s| s.user_agent.as_str());
+        return fetch_torrent_over_http(url, None, cookie, proxy, ua).await;
     }
     if let Some(magnet) = result.magnet_url.as_deref() {
         let parsed = crate::bencode::MagnetLink::parse(magnet)?;
