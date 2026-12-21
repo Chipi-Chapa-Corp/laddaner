@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.chipichapa.Laddaner</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Laddaner</name>
+  <summary>Download-only-first BitTorrent client</summary>
+  <description>
+    <p>Laddaner is a native Rust and GPUI BitTorrent desktop client built around a verifiable zero-upload wire boundary, integrated tracker search, and pre-flight file selection.</p>
+  </description>
+  <launchable type="desktop-id">com.chipichapa.Laddaner.desktop</launchable>
+  <url type="homepage">https://github.com/Chipi-Chapa-Corp/laddaner</url>
+  <developer id="com.chipichapa">
+    <name>Chipi-Chapa-Corp</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-22" />
+  </releases>
+</component>

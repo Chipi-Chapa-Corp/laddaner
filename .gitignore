@@ -1,4 +1,9 @@
 /target
+/target-flatpak
+/flatpak-build
+/flatpak-repo
+/dist
+*.flatpak
 **/*.rs.bk
 .DS_Store
 *.log

@@ -41,6 +41,7 @@ fn main() -> Result<()> {
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
+            app_id: Some("com.chipichapa.Laddaner".into()),
             focus: true,
             show: true,
             ..Default::default()

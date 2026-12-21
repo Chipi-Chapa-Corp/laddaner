@@ -8,10 +8,10 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div};
 use laddaner_core::{
     Config, EngineSnapshot, MagnetLink, SearchResponse, SearchResult, SelfTestReport, SourceKind,
-    SpeedPreset, TorrentEngine, TorrentMeta, fetch_search_result_meta, fetch_torrent_over_http,
-    format_bytes, login_rutracker, parse_release, resolve_magnet_via_http_cache,
-    run_loopback_self_test, scrape_seeders, search_all_sources, sign_in_via_browser,
-    test_source_connection,
+    SpeedPreset, TorrentEngine, TorrentMeta, embedded_browser_available, fetch_search_result_meta,
+    fetch_torrent_over_http, format_bytes, login_rutracker, parse_release,
+    resolve_magnet_via_http_cache, run_loopback_self_test, scrape_seeders, search_all_sources,
+    sign_in_via_browser, test_source_connection,
 };
 
 use crate::text_field::{TextField, TextFieldEvent};
@@ -550,6 +550,15 @@ impl LaddanerApp {
         else {
             return;
         };
+        if !embedded_browser_available() {
+            let base = src.base_url.trim().trim_end_matches('/');
+            let login_url = format!("{base}/forum/login.php");
+            let _ = opener::open(&login_url);
+            self.auth_manual_cookie = true;
+            self.auth_error = Some("Opened in browser — paste bb_session cookie below".to_string());
+            cx.notify();
+            return;
+        }
         self.auth_busy = true;
         self.auth_error = None;
         let tx = self.tx.clone();
@@ -1064,6 +1073,7 @@ impl Render for LaddanerApp {
             .size_full()
             .bg(theme::hex(theme::SURFACE_DIM))
             .text_color(theme::hex(theme::ON_SURFACE))
+            .font_family("Adwaita Sans")
             .child(self.render_sidebar(cx))
             .child(self.render_main_stage(window, cx))
             .when(self.sources_open, |root| {

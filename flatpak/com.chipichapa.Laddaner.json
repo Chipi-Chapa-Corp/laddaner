@@ -1,0 +1,40 @@
+{
+  "id": "com.chipichapa.Laddaner",
+  "runtime": "org.freedesktop.Platform",
+  "runtime-version": "26.08",
+  "sdk": "org.freedesktop.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "laddaner",
+  "finish-args": [
+    "--share=network",
+    "--share=ipc",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--device=dri",
+    "--filesystem=xdg-download:rw"
+  ],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin"
+  },
+  "modules": [
+    {
+      "name": "laddaner",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cargo build --release --locked --bin laddaner",
+        "install -Dm755 target/release/laddaner /app/bin/laddaner",
+        "install -Dm644 assets/com.chipichapa.Laddaner.desktop /app/share/applications/com.chipichapa.Laddaner.desktop",
+        "install -Dm644 assets/com.chipichapa.Laddaner.svg /app/share/icons/hicolor/scalable/apps/com.chipichapa.Laddaner.svg",
+        "install -Dm644 assets/com.chipichapa.Laddaner.metainfo.xml /app/share/metainfo/com.chipichapa.Laddaner.metainfo.xml"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": ".."
+        }
+      ]
+    }
+  ]
+}

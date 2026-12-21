@@ -120,7 +120,7 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
                 size: size(w, track_h),
             };
             window.paint_quad(
-                fill(track_bounds, theme::hex(theme::CONTAINER_HIGH)).corner_radii(px(9.)),
+                fill(track_bounds, theme::hex(theme::CONTAINER_HIGHEST)).corner_radii(px(9.)),
             );
 
             let n = ribbon.len();

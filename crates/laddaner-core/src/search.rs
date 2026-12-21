@@ -299,6 +299,19 @@ pub async fn login_rutracker(
     bail!("Invalid username or password")
 }
 
+pub fn embedded_browser_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import gi; gi.require_version('Gtk','4.0'); gi.require_version('WebKit','6.0'); from gi.repository import Gtk, WebKit",
+            ])
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
 pub async fn sign_in_via_browser(source: &SourceConfig) -> Result<(String, String)> {
     let base = source.base_url.trim().trim_end_matches('/').to_string();
     let proxy = source.proxy_url.trim().to_string();
