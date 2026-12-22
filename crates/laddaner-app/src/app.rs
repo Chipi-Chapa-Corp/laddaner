@@ -336,8 +336,7 @@ impl LaddanerApp {
                             self.test_source(source_id, cx);
                         }
                         Err(err) => {
-                            self.auth_error = Some(err.clone());
-                            self.push_toast(err, ToastTone::Amber);
+                            self.auth_error = Some(err);
                         }
                     }
                 }

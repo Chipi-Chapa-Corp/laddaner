@@ -51,7 +51,7 @@ const WEBKIT_SIGNIN_SCRIPT: &str = r#"
 import json, sys, gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("WebKit", "6.0")
-from gi.repository import GLib, Gtk, WebKit
+from gi.repository import Gio, GLib, Gtk, WebKit
 
 base_url = sys.argv[1].rstrip("/")
 login_url = f"{base_url}/forum/login.php"
@@ -60,13 +60,16 @@ result = {}
 
 class SignInApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id=None)
+        super().__init__(
+            application_id="com.chipichapa.Laddaner",
+            flags=Gio.ApplicationFlags.NON_UNIQUE,
+        )
         self.done = False
 
     def do_activate(self):
         win = Gtk.ApplicationWindow(application=self)
         win.set_title("Sign in to RuTracker")
-        win.set_default_size(520, 680)
+        win.set_default_size(640, 760)
         session = WebKit.NetworkSession.new_ephemeral()
         self.cm = session.get_cookie_manager()
         self.view = WebKit.WebView(network_session=session)
@@ -324,10 +327,13 @@ pub async fn sign_in_via_browser(source: &SourceConfig) -> Result<(String, Strin
         let output = cmd.output()?;
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            bail!(
-                "Browser sign-in failed: {}",
-                err.lines().last().unwrap_or("WebKit unavailable")
-            );
+            let reason = err
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("WebKit sign-in closed unexpectedly");
+            bail!("Browser sign-in failed: {reason}");
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout

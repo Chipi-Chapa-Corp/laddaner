@@ -241,7 +241,7 @@ impl LaddanerApp {
                                     ))
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
                                             .child("Sources"),
@@ -1991,9 +1991,9 @@ impl LaddanerApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .gap(px(18.))
-                    .w(px(500.))
-                    .p(px(28.))
+                    .gap(px(20.))
+                    .w(px(540.))
+                    .p(px(32.))
                     .rounded(px(32.))
                     .bg(theme::hex(theme::SURFACE))
                     .shadow(theme::dialog_shadow())
@@ -2009,12 +2009,12 @@ impl LaddanerApp {
                                     .gap_3()
                                     .child(icon(
                                         "icons/globe.svg",
-                                        px(22.),
+                                        px(24.),
                                         theme::hex(theme::ACCENT),
                                     ))
                                     .child(
                                         div()
-                                            .text_xl()
+                                            .text_2xl()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
                                             .child(format!("Sign in to {source_name}")),
@@ -2039,21 +2039,21 @@ impl LaddanerApp {
                                 this.start_browser_signin(cx);
                             }))
                             .cursor_pointer()
-                            .h(px(54.))
-                            .px(px(24.))
+                            .h(px(60.))
+                            .px(px(28.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap_2p5()
-                            .rounded(px(27.))
+                            .gap_3()
+                            .rounded(px(30.))
                             .bg(theme::hex(theme::PRIMARY))
                             .hover(|s| s.opacity(0.92))
-                            .text_base()
+                            .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::hex(theme::ON_PRIMARY))
                             .child(icon(
                                 "icons/log-in.svg",
-                                px(19.),
+                                px(21.),
                                 theme::hex(theme::ON_PRIMARY),
                             ))
                             .child(if busy {
@@ -2066,14 +2066,14 @@ impl LaddanerApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(12.))
+                            .gap(px(14.))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(10.))
-                                    .p(px(18.))
-                                    .rounded(px(22.))
+                                    .gap(px(12.))
+                                    .p(px(20.))
+                                    .rounded(px(24.))
                                     .bg(theme::hex(theme::CONTAINER))
                                     .child(self.auth_user_input.clone())
                                     .child(self.auth_pass_input.clone()),
@@ -2085,11 +2085,11 @@ impl LaddanerApp {
                                         this.submit_password_signin(cx);
                                     }))
                                     .cursor_pointer()
-                                    .h(px(48.))
+                                    .h(px(54.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(24.))
+                                    .rounded(px(27.))
                                     .bg(theme::hex(theme::CONTAINER))
                                     .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
                                     .text_base()
@@ -2101,9 +2101,13 @@ impl LaddanerApp {
                     .when_some(self.auth_error.as_ref(), |modal, err| {
                         modal.child(
                             div()
+                                .px(px(16.))
+                                .py(px(12.))
+                                .rounded(px(16.))
+                                .bg(theme::hex(theme::ERROR_CONTAINER))
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::hex(theme::TERTIARY))
+                                .text_color(theme::hex(theme::ON_ERROR_CONTAINER))
                                 .child(err.clone()),
                         )
                     }),
@@ -2126,17 +2130,19 @@ impl LaddanerApp {
             .absolute()
             .bottom(px(24.))
             .right(px(28.))
+            .max_w(px(520.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .h(px(50.))
-            .px(px(24.))
+            .min_h(px(50.))
+            .px(px(22.))
+            .py(px(12.))
             .rounded(px(25.))
             .bg(theme::hex(bg))
             .shadow(theme::dialog_shadow())
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::hex(fg))
                     .child(latest.message.clone()),
