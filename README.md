@@ -16,6 +16,16 @@
 
 <br>
 
+<p align="center">
+  <img src="docs/screenshots/downloads.webp" width="100%" alt="Laddaner live download view with zero-upload guard">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/search.webp" width="48.5%" alt="Built-in tracker search with source filters and seeder counts">&nbsp;&nbsp;<img src="docs/screenshots/guard.webp" width="48.5%" alt="Download-Only Guard with live zero-upload verification">
+</p>
+
+<br>
+
 ## Features
 
 - **Download-only by default** — One big toggle to block all uploading, with a built-in self-test that verifies `0 B` sent.
