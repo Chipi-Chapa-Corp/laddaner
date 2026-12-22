@@ -2,6 +2,7 @@
 /target-flatpak
 /flatpak-build
 /flatpak-repo
+/.flatpak-builder
 /dist
 *.flatpak
 **/*.rs.bk

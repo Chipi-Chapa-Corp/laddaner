@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod graphics;
 mod icons;
@@ -90,6 +92,12 @@ fn init_logging() {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
+        println!("Laddaner {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     init_logging();
 
     let initial_arg = std::env::args().nth(1);

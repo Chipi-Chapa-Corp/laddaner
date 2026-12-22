@@ -1,0 +1,283 @@
+name: Build distributables
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libvulkan-dev
+
+      - name: Check package and tag versions
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, tomllib, xml.etree.ElementTree as ET
+          with open('Cargo.toml', 'rb') as source:
+              version = tomllib.load(source)['workspace']['package']['version']
+          metadata = ET.parse('build/com.chipichapa.Laddaner.metainfo.xml')
+          assert metadata.find('releases/release').get('version') == version, 'Update build/com.chipichapa.Laddaner.metainfo.xml release version to match Cargo.toml'
+          if os.environ['REF'].startswith('refs/tags/v'):
+              assert os.environ['REF_NAME'] == f'v{version}', f'Tag must match Cargo.toml version v{version}'
+          PY
+
+      - name: Clippy and tests
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Windows release build dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+          key: cargo-win-msvc-release-${{ hashFiles('Cargo.toml', 'crates/laddaner-core/Cargo.toml', 'crates/laddaner-app/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-win-msvc-release-
+
+      - name: Test core on Windows
+        run: cargo test --locked --package laddaner-core
+
+      - name: Build and package NSIS installer
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Verify installation
+        shell: pwsh
+        run: |
+          $installer = Join-Path $PWD 'dist/laddaner-windows-x64-setup.exe'
+          if (-not (Test-Path $installer)) { throw 'Windows installer was not produced.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Laddaner-install'
+          $process = Start-Process $installer -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          foreach ($file in 'laddaner.exe', 'LICENSE', 'Uninstall.exe') {
+            if (-not (Test-Path (Join-Path $installDir $file))) { throw "Missing installed file: $file" }
+          }
+          $info = (Get-Item (Join-Path $installDir 'laddaner.exe')).VersionInfo
+          if ($info.ProductName -ne 'Laddaner' -or $info.FileDescription -ne 'Laddaner') {
+            throw 'Executable branding resources are missing or incorrect.'
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'laddaner-version.txt'
+          $process = Start-Process (Join-Path $installDir 'laddaner.exe') -ArgumentList '--version' -Wait -PassThru -RedirectStandardOutput $output
+          if ($process.ExitCode -ne 0 -or (Get-Content $output) -notmatch '^Laddaner \d+\.\d+\.\d+') {
+            throw 'Installed executable did not start correctly.'
+          }
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: laddaner-windows-x64
+          path: dist/laddaner-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    name: Linux x64 Flatpak
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Install Flatpak tooling and SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes appstream desktop-file-utils flatpak flatpak-builder ostree
+          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --assumeyes --noninteractive flathub \
+            org.gnome.Platform//51 \
+            org.gnome.Sdk//51 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+
+      - name: Validate desktop metadata
+        run: |
+          appstreamcli validate --no-net --strict --explain build/com.chipichapa.Laddaner.metainfo.xml
+          desktop-file-validate build/com.chipichapa.Laddaner.desktop
+
+      - name: Identify the Flatpak build environment
+        id: flatpak-sdk
+        run: |
+          sdk="$( {
+            flatpak-builder --version
+            flatpak info --system --show-commit org.gnome.Platform//51
+            flatpak info --system --show-commit org.gnome.Sdk//51
+            flatpak info --system --show-commit org.freedesktop.Sdk.Extension.rust-stable//26.08
+          } | sha256sum | cut -d' ' -f1)"
+          printf 'revision=%s\n' "$sdk" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Flatpak Rust build dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .flatpak-builder/cargo-target/release/.fingerprint
+            .flatpak-builder/cargo-target/release/build
+            .flatpak-builder/cargo-target/release/deps
+          key: cargo-flatpak-${{ runner.arch }}-${{ steps.flatpak-sdk.outputs.revision }}-${{ hashFiles('build/com.chipichapa.Laddaner.json', 'Cargo.toml', 'crates/laddaner-core/Cargo.toml', 'crates/laddaner-app/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-flatpak-${{ runner.arch }}-${{ steps.flatpak-sdk.outputs.revision }}-${{ hashFiles('build/com.chipichapa.Laddaner.json') }}-
+
+      - name: Build Flatpak bundle
+        env:
+          LADDANER_FLATPAK_STATE_DIR: .flatpak-builder
+        run: ./scripts/package-flatpak.sh
+
+      - name: Build Flatpak update repository
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          ./scripts/package-flatpak-repository.sh
+          test -f dist/flatpak-pages/flatpak/summary
+          test -f dist/flatpak-pages/flatpak/laddaner.flatpakref
+          flatpak remote-add --user --no-gpg-verify laddaner-build \
+            "file://${GITHUB_WORKSPACE}/dist/flatpak-pages/flatpak"
+          flatpak remote-info --user laddaner-build com.chipichapa.Laddaner
+
+      - name: Verify Flatpak installation
+        run: |
+          cmp build/laddaner.flatpakrepo dist/laddaner.flatpakrepo
+          flatpak install --user --assumeyes --noninteractive --no-deps --bundle dist/laddaner-linux-x64.flatpak
+          app_location="$(flatpak info --user --show-location com.chipichapa.Laddaner)"
+          cmp LICENSE "${app_location}/files/share/licenses/com.chipichapa.Laddaner/LICENSE"
+          flatpak run --user --command=sh com.chipichapa.Laddaner -ec '
+            laddaner --version
+            linkage="$(ldd /app/bin/laddaner)"
+            if printf "%s\n" "$linkage" | grep "not found"; then exit 1; fi
+            python3 -c "import gi; gi.require_version(\"Gtk\",\"4.0\"); gi.require_version(\"WebKit\",\"6.0\"); gi.require_version(\"Soup\",\"3.0\"); from gi.repository import Gtk, WebKit, Soup"
+          '
+
+      - name: Upload Flatpak artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: laddaner-linux-x64
+          path: |
+            dist/laddaner-linux-x64.flatpak
+            dist/laddaner.flatpakrepo
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload Flatpak repository for GitHub Pages
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/flatpak-pages
+
+  flatpak-pages:
+    name: Publish Flatpak repository
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [validate, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy Flatpak repository
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [validate, windows, linux, flatpak-pages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download distributables
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: laddaner-*
+          merge-multiple: true
+
+      - name: Verify release contents
+        run: |
+          test -f release-artifacts/laddaner-windows-x64-setup.exe
+          test -f release-artifacts/laddaner-linux-x64.flatpak
+          test -f release-artifacts/laddaner.flatpakrepo
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber
+            exit 0
+          fi
+          prerelease_args=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease_args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" release-artifacts/* \
+            --generate-notes --title "Laddaner ${GITHUB_REF_NAME#v}" "${prerelease_args[@]}"

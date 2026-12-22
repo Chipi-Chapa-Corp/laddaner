@@ -10,8 +10,9 @@
   </description>
   <launchable type="desktop-id">com.chipichapa.Laddaner.desktop</launchable>
   <url type="homepage">https://github.com/Chipi-Chapa-Corp/laddaner</url>
+  <url type="bugtracker">https://github.com/Chipi-Chapa-Corp/laddaner/issues</url>
   <developer id="com.chipichapa">
-    <name>Chipi-Chapa-Corp</name>
+    <name>Chipi Chapa Corp</name>
   </developer>
   <content_rating type="oars-1.1" />
   <releases>

@@ -1,0 +1,9 @@
+[Flatpak Repo]
+Title=Laddaner
+Url=https://chipi-chapa-corp.github.io/laddaner/flatpak
+Homepage=https://github.com/Chipi-Chapa-Corp/laddaner
+Comment=Stable releases of Laddaner
+Description=Stable Flatpak releases of the Laddaner download-only BitTorrent client
+Icon=https://chipi-chapa-corp.github.io/laddaner/flatpak/laddaner.png
+DefaultBranch=stable
+GPGVerify=false

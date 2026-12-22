@@ -1,0 +1,8 @@
+[Flatpak Ref]
+Name=com.chipichapa.Laddaner
+Branch=stable
+Title=Laddaner
+Url=https://chipi-chapa-corp.github.io/laddaner/flatpak
+RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false
+SuggestRemoteName=laddaner
