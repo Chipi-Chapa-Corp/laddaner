@@ -535,17 +535,16 @@ impl LaddanerApp {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(16.))
+                    .flex_col()
+                    .gap(px(14.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(16.))
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
-                            .child(category_avatar(t.parsed.category, px(64.), px(30.)))
+                            .child(category_avatar(t.parsed.category, px(58.), px(28.)))
                             .child(
                                 div()
                                     .flex()
@@ -555,7 +554,8 @@ impl LaddanerApp {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(30.))
+                                            .text_size(px(26.))
+                                            .line_height(px(32.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
                                             .child(t.parsed.clean_title.clone()),
@@ -570,150 +570,199 @@ impl LaddanerApp {
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .when(!stream_only, |row| {
-                                let seq_id = id.clone();
-                                row.child(
-                                    div()
-                                        .id("stage-seq")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.engine.toggle_sequential(&seq_id);
-                                            cx.notify();
-                                        }))
-                                        .cursor_pointer()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(px(52.))
-                                        .px(px(18.))
-                                        .rounded(if t.sequential { px(26.) } else { px(18.) })
-                                        .bg(if t.sequential {
-                                            theme::hex(theme::PRIMARY_CONTAINER)
-                                        } else {
-                                            theme::hex(theme::CONTAINER_HIGH)
-                                        })
-                                        .hover(|s| s.opacity(0.92))
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::hex(if t.sequential {
-                                            theme::ON_PRIMARY_CONTAINER
-                                        } else {
-                                            theme::ON_SURFACE_VARIANT
-                                        }))
-                                        .child(icon(
-                                            "icons/zap.svg",
-                                            px(18.),
-                                            theme::hex(if t.sequential {
-                                                theme::PRIMARY
-                                            } else {
-                                                theme::ON_SURFACE_VARIANT
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .when(!stream_only && completed, |row| {
+                                        row.child(
+                                            div()
+                                                .id("stage-open")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open_path(&primary_path, cx);
+                                                }))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(46.))
+                                                .px(px(22.))
+                                                .rounded(px(23.))
+                                                .bg(theme::hex(theme::PRIMARY))
+                                                .hover(|s| s.opacity(0.92))
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(theme::ON_PRIMARY))
+                                                .child(icon(
+                                                    "icons/open.svg",
+                                                    px(18.),
+                                                    theme::hex(theme::ON_PRIMARY),
+                                                ))
+                                                .child("Open"),
+                                        )
+                                    })
+                                    .when(stream_only || has_media, |row| {
+                                        let wid = id.clone();
+                                        let wtitle = clean_title_for_watch.clone();
+                                        let primary_watch = stream_only || !completed;
+                                        row.child(
+                                            div()
+                                                .id("stage-watch")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.watch_torrent_file(
+                                                        &wid, None, &wtitle, cx,
+                                                    );
+                                                }))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(46.))
+                                                .px(px(22.))
+                                                .rounded(px(23.))
+                                                .bg(if primary_watch {
+                                                    theme::hex(theme::PRIMARY)
+                                                } else {
+                                                    theme::hex(theme::PRIMARY_CONTAINER)
+                                                })
+                                                .hover(|s| s.opacity(0.92))
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(if primary_watch {
+                                                    theme::ON_PRIMARY
+                                                } else {
+                                                    theme::ON_PRIMARY_CONTAINER
+                                                }))
+                                                .child(icon(
+                                                    "icons/play.svg",
+                                                    px(16.),
+                                                    theme::hex(if primary_watch {
+                                                        theme::ON_PRIMARY
+                                                    } else {
+                                                        theme::PRIMARY
+                                                    }),
+                                                ))
+                                                .child("Watch"),
+                                        )
+                                    })
+                                    .when(!completed, |row| {
+                                        let pid = id.clone();
+                                        let primary_pause = !stream_only && !has_media;
+                                        row.child(
+                                            div()
+                                                .id("stage-pause")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.engine.toggle_pause(&pid);
+                                                    cx.notify();
+                                                }))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(46.))
+                                                .px(px(20.))
+                                                .rounded(px(23.))
+                                                .bg(if primary_pause && paused {
+                                                    theme::hex(theme::PRIMARY)
+                                                } else if paused {
+                                                    theme::hex(theme::ACCENT_SOFT)
+                                                } else {
+                                                    theme::hex(theme::CONTAINER_HIGH)
+                                                })
+                                                .hover(|s| s.opacity(0.92))
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(
+                                                    if primary_pause && paused {
+                                                        theme::ON_PRIMARY
+                                                    } else if paused {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::ON_SURFACE
+                                                    },
+                                                ))
+                                                .child(icon(
+                                                    if paused {
+                                                        "icons/play.svg"
+                                                    } else {
+                                                        "icons/pause.svg"
+                                                    },
+                                                    px(17.),
+                                                    theme::hex(if primary_pause && paused {
+                                                        theme::ON_PRIMARY
+                                                    } else if paused {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::ON_SURFACE
+                                                    }),
+                                                ))
+                                                .child(if paused { "Resume" } else { "Pause" }),
+                                        )
+                                    })
+                                    .when(stream_only || has_media, |row| {
+                                        let cid = id.clone();
+                                        row.child(self.m3_icon_btn(
+                                            "stage-copy-stream",
+                                            "icons/link.svg",
+                                            false,
+                                            false,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.copy_stream_url(&cid, None, cx);
                                             }),
                                         ))
-                                        .child("In order"),
-                                )
-                            })
-                            .when(stream_only || has_media, |row| {
-                                let wid = id.clone();
-                                let wtitle = clean_title_for_watch.clone();
-                                let primary_watch = stream_only || !completed;
-                                row.child(
-                                    div()
-                                        .id("stage-watch")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.watch_torrent_file(&wid, None, &wtitle, cx);
-                                        }))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(px(52.))
-                                        .px(px(22.))
-                                        .rounded(px(26.))
-                                        .bg(if primary_watch {
-                                            theme::hex(theme::PRIMARY)
-                                        } else {
-                                            theme::hex(theme::PRIMARY_CONTAINER)
-                                        })
-                                        .hover(|s| s.opacity(0.92))
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::hex(if primary_watch {
-                                            theme::ON_PRIMARY
-                                        } else {
-                                            theme::ON_PRIMARY_CONTAINER
-                                        }))
-                                        .child(icon(
-                                            "icons/play.svg",
-                                            px(16.),
-                                            theme::hex(if primary_watch {
-                                                theme::ON_PRIMARY
-                                            } else {
-                                                theme::PRIMARY
-                                            }),
-                                        ))
-                                        .child("Watch"),
-                                )
-                            })
-                            .when(stream_only || has_media, |row| {
-                                let cid = id.clone();
-                                row.child(self.m3_action_circle(
-                                    "stage-copy-stream",
-                                    "icons/link.svg",
-                                    false,
-                                    false,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.copy_stream_url(&cid, None, cx);
+                                    })
+                                    .when(!stream_only && has_media && !completed, |row| {
+                                        let seq_id = id.clone();
+                                        row.child(
+                                            div()
+                                                .id("stage-seq")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.engine.toggle_sequential(&seq_id);
+                                                    cx.notify();
+                                                }))
+                                                .cursor_pointer()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(46.))
+                                                .px(px(18.))
+                                                .rounded(if t.sequential {
+                                                    px(23.)
+                                                } else {
+                                                    px(16.)
+                                                })
+                                                .bg(if t.sequential {
+                                                    theme::hex(theme::PRIMARY_CONTAINER)
+                                                } else {
+                                                    theme::hex(theme::CONTAINER_HIGH)
+                                                })
+                                                .hover(|s| s.opacity(0.92))
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(if t.sequential {
+                                                    theme::ON_PRIMARY_CONTAINER
+                                                } else {
+                                                    theme::ON_SURFACE_VARIANT
+                                                }))
+                                                .child(icon(
+                                                    "icons/zap.svg",
+                                                    px(17.),
+                                                    theme::hex(if t.sequential {
+                                                        theme::PRIMARY
+                                                    } else {
+                                                        theme::ON_SURFACE_VARIANT
+                                                    }),
+                                                ))
+                                                .child("In order"),
+                                        )
                                     }),
-                                ))
-                            })
-                            .when(!completed, |row| {
-                                let pid = id.clone();
-                                row.child(self.m3_action_circle(
-                                    "stage-pause",
-                                    if paused {
-                                        "icons/play.svg"
-                                    } else {
-                                        "icons/pause.svg"
-                                    },
-                                    paused,
-                                    false,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.engine.toggle_pause(&pid);
-                                        cx.notify();
-                                    }),
-                                ))
-                            })
-                            .when(!stream_only && (completed || !has_media), |row| {
-                                row.child(
-                                    div()
-                                        .id("stage-open")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_path(&primary_path, cx);
-                                        }))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2p5()
-                                        .h(px(52.))
-                                        .px(px(24.))
-                                        .rounded(px(26.))
-                                        .bg(theme::hex(theme::PRIMARY))
-                                        .hover(|s| s.opacity(0.92))
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::hex(theme::ON_PRIMARY))
-                                        .child(icon(
-                                            "icons/open.svg",
-                                            px(18.),
-                                            theme::hex(theme::ON_PRIMARY),
-                                        ))
-                                        .child("Open"),
-                                )
-                            })
+                            )
                             .child({
                                 let rm_id = id.clone();
                                 self.m3_action_circle(

@@ -33,20 +33,18 @@ pub struct ParsedRelease {
 }
 
 pub fn parse_release(raw_title: &str) -> ParsedRelease {
-    let normalized = raw_title
-        .replace(['.', '_'], " ")
-        .replace("  ", " ")
-        .trim()
-        .to_string();
+    let stripped_ext = strip_known_extension(raw_title.trim());
+    let normalized = normalize_separators(stripped_ext);
 
-    let lower = normalized.to_ascii_lowercase();
-    let resolution = if lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd") {
+    let lower = raw_title.to_ascii_lowercase();
+    let lower_norm = normalized.to_ascii_lowercase();
+    let resolution = if lower_norm.contains("2160p") || lower_norm.contains("4k") || lower_norm.contains("uhd") {
         Some("2160p".to_string())
-    } else if lower.contains("1440p") {
+    } else if lower_norm.contains("1440p") {
         Some("1440p".to_string())
-    } else if lower.contains("1080p") {
+    } else if lower_norm.contains("1080p") {
         Some("1080p".to_string())
-    } else if lower.contains("720p") {
+    } else if lower_norm.contains("720p") {
         Some("720p".to_string())
     } else {
         None
@@ -67,7 +65,7 @@ pub fn parse_release(raw_title: &str) -> ParsedRelease {
         (&["gog"], "GOG"),
         (&["iso"], "ISO"),
     ];
-    let padded = format!(" {lower} ");
+    let padded = format!(" {} ", raw_title.replace(['.', '_'], " ").to_ascii_lowercase());
     for (needles, label) in badge_rules {
         if needles.iter().any(|needle| padded.contains(needle))
             && !badges.iter().any(|b| b == label)
@@ -82,32 +80,37 @@ pub fn parse_release(raw_title: &str) -> ParsedRelease {
     let year = extract_year(&normalized);
 
     let category = if resolution.is_some()
-        || lower.contains("mkv")
-        || lower.contains("mp4")
-        || lower.contains("s01")
-        || lower.contains("s02")
-        || lower.contains("bdrip")
-        || lower.contains("web-dl")
+        || lower.contains(".mkv")
+        || lower.contains(".mp4")
+        || lower_norm.contains("s01")
+        || lower_norm.contains("s02")
+        || lower_norm.contains("bdrip")
+        || lower_norm.contains("web-dl")
     {
         ReleaseCategory::Video
-    } else if lower.contains("flac")
-        || lower.contains("mp3")
-        || lower.contains("lossless")
-        || lower.contains("ost")
-        || lower.contains("discography")
+    } else if lower_norm.contains("flac")
+        || lower.contains(".mp3")
+        || lower_norm.contains("lossless")
+        || lower_norm.contains("ost")
+        || lower_norm.contains("discography")
     {
         ReleaseCategory::Audio
-    } else if lower.contains("repack")
-        || lower.contains("gog")
-        || lower.contains("steam")
-        || lower.contains("ps5")
-        || lower.contains("nintendo")
-        || lower.contains("portable")
+    } else if lower_norm.contains("repack")
+        || lower_norm.contains("gog")
+        || lower_norm.contains("steam")
+        || lower_norm.contains("ps5")
+        || lower_norm.contains("nintendo")
+        || lower_norm.contains("portable")
     {
         ReleaseCategory::Game
-    } else if lower.contains(".iso") || lower.contains("linux") || lower.contains("fedora") {
+    } else if lower.ends_with(".iso")
+        || lower_norm.contains("linux")
+        || lower_norm.contains("fedora")
+        || lower_norm.contains("ubuntu")
+        || lower_norm.contains("debian")
+    {
         ReleaseCategory::Software
-    } else if lower.contains(".zip") || lower.contains(".tar") || lower.contains(".7z") {
+    } else if lower.ends_with(".zip") || lower.ends_with(".tar") || lower.ends_with(".7z") {
         ReleaseCategory::Archive
     } else {
         ReleaseCategory::Collection
@@ -126,6 +129,55 @@ pub fn parse_release(raw_title: &str) -> ParsedRelease {
         badges,
         category,
     }
+}
+
+fn strip_known_extension(s: &str) -> &str {
+    let lower = s.to_ascii_lowercase();
+    for ext in [
+        ".tar.gz", ".tar.xz", ".tar.zst", ".iso", ".mkv", ".mp4", ".avi", ".mov", ".webm", ".zip",
+        ".7z", ".rar", ".flac", ".mp3",
+    ] {
+        if lower.ends_with(ext) && s.len() > ext.len() + 2 {
+            return &s[..s.len() - ext.len()];
+        }
+    }
+    s
+}
+
+fn normalize_separators(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+        let next = chars.get(i + 1).copied();
+        let right_is_resolution = ch == '.' && {
+            let mut k = i + 1;
+            while k < chars.len() && chars[k].is_ascii_digit() {
+                k += 1;
+            }
+            k > i + 1
+                && chars
+                    .get(k)
+                    .is_some_and(|c| c.eq_ignore_ascii_case(&'p'))
+        };
+        let preserve_dot = ch == '.'
+            && !right_is_resolution
+            && prev.is_some_and(|c| c.is_ascii_digit())
+            && next.is_some_and(|c| c.is_ascii_digit());
+        let preserve_arch_underscore = ch == '_'
+            && i >= 3
+            && chars[i - 3..i].iter().collect::<String>().eq_ignore_ascii_case("x86")
+            && next.is_some_and(|c| c.is_ascii_digit());
+        if ch == ' ' || (ch == '.' && !preserve_dot) || (ch == '_' && !preserve_arch_underscore) {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
 }
 
 fn extract_year(text: &str) -> Option<u16> {
@@ -238,6 +290,17 @@ mod tests {
         assert!(parsed.badges.contains(&"HDR".to_string()));
         assert!(parsed.badges.contains(&"WEB".to_string()));
         assert_eq!(parsed.category, ReleaseCategory::Video);
+    }
+
+    #[test]
+    fn preserves_version_numbers_dates_and_arch_in_iso_titles() {
+        let arch = parse_release("archlinux-2026.12.01-x86_64.iso");
+        assert_eq!(arch.clean_title, "archlinux-2026.12.01-x86_64");
+        assert!(arch.badges.contains(&"ISO".to_string()));
+        assert_eq!(arch.category, ReleaseCategory::Software);
+
+        let mint = parse_release("Linux Mint 22.3 Zena [x64]");
+        assert_eq!(mint.clean_title, "Linux Mint 22.3 Zena [x64]");
     }
 
     #[test]

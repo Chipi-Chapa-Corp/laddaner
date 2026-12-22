@@ -154,18 +154,23 @@ pub fn pixel_piece_bar(ribbon: Vec<u8>, completed: bool, sequential: bool) -> An
 
             for (start, end, kind) in runs {
                 let rx = x0 + seg_w * start as f32;
-                let rw = (seg_w * (end - start) as f32).max(px(6.));
+                let max_rw = (x0 + w - rx).max(px(0.));
+                let rw = (seg_w * (end - start) as f32).max(px(6.)).min(max_rw);
+                if rw <= px(0.) {
+                    continue;
+                }
                 let seg_bounds = Bounds {
                     origin: point(rx, track_y),
                     size: size(rw, track_h),
                 };
+                let radius = (rw * 0.5).min(track_h * 0.5);
 
                 let color = if kind == 3 {
                     theme::hex(theme::ACCENT)
                 } else {
                     theme::hex(theme::ACCENT_MID)
                 };
-                window.paint_quad(fill(seg_bounds, color).corner_radii(px(9.)));
+                window.paint_quad(fill(seg_bounds, color).corner_radii(radius));
             }
 
             if sequential && !completed {
