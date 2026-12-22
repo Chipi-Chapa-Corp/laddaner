@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="58" viewBox="0 0 216 58" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="108" y1="4" x2="108" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#383033"/>
+      <stop offset="0.52" stop-color="#282224"/>
+      <stop offset="1" stop-color="#1C181A"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="108" y1="4" x2="108" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F5D5CE" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#F5D5CE" stop-opacity="0.08"/>
+    </linearGradient>
+    <filter id="shadow" x="0" y="0" width="216" height="58" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" flood-color="#0D0A0B" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="8" y="4" width="200" height="46" rx="23" fill="url(#bg)"/>
+    <rect x="8.5" y="4.5" width="199" height="45" rx="22.5" stroke="url(#rim)" stroke-width="1"/>
+  </g>
+  <g fill="#F8E7E3" transform="translate(36 19)">
+    <rect x="1.5" y="1.5" width="6.3" height="6.3" rx="1.2"/>
+    <rect x="9.2" y="1.5" width="6.3" height="6.3" rx="1.2"/>
+    <rect x="1.5" y="9.2" width="6.3" height="6.3" rx="1.2"/>
+    <rect x="9.2" y="9.2" width="6.3" height="6.3" rx="1.2"/>
+  </g>
+  <text x="63" y="32.5" fill="#F8E7E3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="600" letter-spacing="-0.2">Windows · x64</text>
+</svg>
