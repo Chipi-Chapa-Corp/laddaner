@@ -43,6 +43,7 @@ pub fn category_avatar(cat: ReleaseCategory, box_size: Pixels, icon_size: Pixels
     };
 
     div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
@@ -70,6 +71,7 @@ pub fn m3_switch(enabled: bool, on_primary_surface: bool) -> AnyElement {
     };
 
     div()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .w(px(62.))

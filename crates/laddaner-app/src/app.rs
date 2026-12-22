@@ -305,14 +305,23 @@ impl LaddanerApp {
                     }
                 }
                 AsyncEvent::PreflightFailed(msg) => {
+                    tracing::error!(error = %msg, "preflight failed");
                     self.preflight_loading = false;
                     self.push_toast(msg, ToastTone::Coral);
                 }
                 AsyncEvent::SourceTestDone { source_id, result } => {
                     self.source_testing.remove(&source_id);
                     match &result {
-                        Ok(msg) => self.push_toast(msg.clone(), ToastTone::Jade),
-                        Err(err) => self.push_toast(err.clone(), ToastTone::Amber),
+                        Ok(msg) => {
+                            tracing::info!(source = %source_id, result = %msg, "source test ok");
+                            self.push_toast(msg.clone(), ToastTone::Jade);
+                        }
+                        Err(err) => {
+                            tracing::error!(source = %source_id, error = %err, "source test failed");
+                            if !self.sources_open {
+                                self.push_toast(err.clone(), ToastTone::Amber);
+                            }
+                        }
                     }
                     self.source_test_status.insert(source_id, result);
                 }
@@ -320,6 +329,7 @@ impl LaddanerApp {
                     self.auth_busy = false;
                     match result {
                         Ok((cookie, user_agent)) => {
+                            tracing::info!(source = %source_id, "source sign-in succeeded");
                             if let Some(src) =
                                 self.config.sources.iter_mut().find(|s| s.id == source_id)
                             {
@@ -336,6 +346,7 @@ impl LaddanerApp {
                             self.test_source(source_id, cx);
                         }
                         Err(err) => {
+                            tracing::error!(source = %source_id, error = %err, "source sign-in failed");
                             self.auth_error = Some(err);
                         }
                     }

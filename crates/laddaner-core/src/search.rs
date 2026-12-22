@@ -355,6 +355,43 @@ pub async fn sign_in_via_browser(source: &SourceConfig) -> Result<(String, Strin
     .await?
 }
 
+fn host_label(url_str: &str) -> String {
+    Url::parse(url_str)
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.to_string();
+            Some(match u.port() {
+                Some(p) => format!("{host}:{p}"),
+                None => host,
+            })
+        })
+        .unwrap_or_else(|| url_str.to_string())
+}
+
+fn humanize_reqwest_error(err: &reqwest::Error, base_url: &str) -> String {
+    let host = err
+        .url()
+        .and_then(|u| {
+            let h = u.host_str()?;
+            Some(match u.port() {
+                Some(p) => format!("{h}:{p}"),
+                None => h.to_string(),
+            })
+        })
+        .unwrap_or_else(|| host_label(base_url));
+    if err.is_timeout() {
+        format!("Timed out connecting to {host}")
+    } else if err.is_connect() {
+        format!("Cannot connect to {host}")
+    } else if let Some(status) = err.status() {
+        format!("HTTP {} from {host}", status.as_u16())
+    } else if err.is_decode() || err.is_body() {
+        format!("Invalid response from {host}")
+    } else {
+        format!("Network error for {host}")
+    }
+}
+
 pub async fn search_all_sources(sources: &[SourceConfig], query: &str) -> SearchResponse {
     let enabled: Vec<SourceConfig> = sources.iter().filter(|s| s.enabled).cloned().collect();
     let query_owned = query.trim().to_string();
@@ -370,12 +407,15 @@ pub async fn search_all_sources(sources: &[SourceConfig], query: &str) -> Search
                     results,
                     error: None,
                 },
-                Err(err) => SourceSearchOutcome {
-                    source_id: source.id,
-                    source_name: source.name,
-                    results: Vec::new(),
-                    error: Some(err.to_string()),
-                },
+                Err(err) => {
+                    tracing::error!(source = %source.id, query = %q, error = %format!("{err:#}"), "source search failed");
+                    SourceSearchOutcome {
+                        source_id: source.id,
+                        source_name: source.name,
+                        results: Vec::new(),
+                        error: Some(err.to_string()),
+                    }
+                }
             }
         }));
     }
@@ -422,32 +462,44 @@ pub async fn test_source_connection(source: &SourceConfig) -> Result<String> {
             if !source.cookie.trim().is_empty() {
                 req = req.header("Cookie", source.cookie.trim());
             }
-            let resp = req.send().await?;
+            let resp = req.send().await.map_err(|err| {
+                tracing::error!(source = %source.id, url = %url, error = %format!("{err:#}"), "NNM-Club connection test failed");
+                anyhow::anyhow!(humanize_reqwest_error(&err, base))
+            })?;
             let status = resp.status();
-            let raw = resp.bytes().await?;
+            let raw = resp.bytes().await.map_err(|err| {
+                tracing::error!(source = %source.id, error = %format!("{err:#}"), "NNM-Club body read failed");
+                anyhow::anyhow!(humanize_reqwest_error(&err, base))
+            })?;
             let (html, _, _) = WINDOWS_1251.decode(&raw);
             if !status.is_success() {
-                bail!("HTTP {status}");
+                bail!("HTTP {}", status.as_u16());
             }
             if !html.contains("forumline") && html.contains("login.php") {
-                bail!("Reachable, but needs NNM-Club cookie");
+                bail!("Reachable, but requires sign-in");
             }
             Ok("Connected · NNM-Club ready".to_string())
         }
         SourceKind::Torznab => {
-            let mut url = Url::parse(base)?;
+            let mut url = Url::parse(base).map_err(|_| anyhow::anyhow!("Invalid Torznab URL"))?;
             url.query_pairs_mut()
                 .append_pair("t", "caps")
                 .append_pair("apikey", source.api_key.trim());
-            let resp = client.get(url).send().await?;
+            let resp = client.get(url).send().await.map_err(|err| {
+                tracing::error!(source = %source.id, base_url = %base, error = %format!("{err:#}"), "Torznab connection test failed");
+                anyhow::anyhow!(humanize_reqwest_error(&err, base))
+            })?;
             if !resp.status().is_success() {
-                bail!("HTTP {}", resp.status());
+                bail!("HTTP {}", resp.status().as_u16());
             }
-            let body = resp.text().await?;
+            let body = resp.text().await.map_err(|err| {
+                tracing::error!(source = %source.id, error = %format!("{err:#}"), "Torznab body read failed");
+                anyhow::anyhow!(humanize_reqwest_error(&err, base))
+            })?;
             if body.contains("<caps") || body.contains("<searching") {
                 Ok("Connected · Torznab indexer ready".to_string())
             } else {
-                bail!("Unexpected response (check Torznab URL & API key)")
+                bail!("Unexpected response — check URL & API key")
             }
         }
     }

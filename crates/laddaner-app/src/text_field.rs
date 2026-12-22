@@ -230,8 +230,8 @@ impl Render for TextField {
             )
         };
 
-        let height: Pixels = px(52.);
-        let caret_h: Pixels = if self.large { px(24.) } else { px(21.) };
+        let height: Pixels = px(54.);
+        let caret_h: Pixels = if self.large { px(24.) } else { px(22.) };
 
         div()
             .track_focus(&self.focus_handle)
@@ -255,8 +255,8 @@ impl Render for TextField {
             })
             .overflow_hidden()
             .cursor_text()
-            .when(self.large, |el| el.text_size(px(17.)))
-            .when(!self.large, |el| el.text_size(px(16.)))
+            .when(self.large, |el| el.text_size(px(18.)))
+            .when(!self.large, |el| el.text_size(px(17.)))
             .child(if is_empty {
                 div()
                     .flex()

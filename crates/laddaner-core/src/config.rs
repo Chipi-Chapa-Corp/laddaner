@@ -257,6 +257,10 @@ impl Config {
             .join("laddaner")
     }
 
+    pub fn log_file_path() -> PathBuf {
+        Self::data_dir().join("laddaner.log")
+    }
+
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.exists() {
             let text = fs::read_to_string(path)

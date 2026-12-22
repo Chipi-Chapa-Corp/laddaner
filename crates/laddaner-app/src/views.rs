@@ -21,7 +21,7 @@ impl LaddanerApp {
         div()
             .flex()
             .flex_col()
-            .w(px(348.))
+            .w(px(364.))
             .h_full()
             .p(px(18.))
             .gap(px(16.))
@@ -68,7 +68,7 @@ impl LaddanerApp {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(17.))
+                                            .text_lg()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(if dl_only {
                                                 theme::ON_PRIMARY_CONTAINER
@@ -83,7 +83,7 @@ impl LaddanerApp {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::hex(if dl_only {
                                                 theme::PRIMARY
@@ -152,7 +152,7 @@ impl LaddanerApp {
                                     .gap(px(3.))
                                     .child(
                                         div()
-                                            .text_base()
+                                            .text_size(px(17.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme::hex(if selected {
                                                 theme::ON_SECONDARY_CONTAINER
@@ -167,7 +167,7 @@ impl LaddanerApp {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .text_sm()
+                                            .text_base()
                                             .child(
                                                 div()
                                                     .text_color(theme::hex(if done {
@@ -199,7 +199,7 @@ impl LaddanerApp {
                                                 div()
                                                     .h_full()
                                                     .rounded(px(2.))
-                                                    .w(px(210. * t.progress.clamp(0.0, 1.0)))
+                                                    .w(px(224. * t.progress.clamp(0.0, 1.0)))
                                                     .bg(theme::hex(theme::PRIMARY)),
                                             ),
                                     ),
@@ -216,7 +216,7 @@ impl LaddanerApp {
                             .flex()
                             .items_center()
                             .gap(px(3.))
-                            .h(px(48.))
+                            .h(px(50.))
                             .child(
                                 div()
                                     .id("sb-sources")
@@ -309,7 +309,7 @@ impl LaddanerApp {
                             .flex()
                             .items_center()
                             .gap(px(3.))
-                            .h(px(44.))
+                            .h(px(48.))
                             .child(self.speed_chip(
                                 "spd-quiet",
                                 "icons/feather.svg",
@@ -429,20 +429,21 @@ impl LaddanerApp {
                                     cx.notify();
                                 }))
                                 .cursor_pointer()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .h(px(36.))
+                                .h(px(38.))
                                 .px(px(14.))
-                                .rounded(px(18.))
+                                .rounded(px(19.))
                                 .bg(theme::hex(theme::PRIMARY_CONTAINER))
-                                .text_sm()
+                                .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::hex(theme::ON_PRIMARY_CONTAINER))
                                 .child(name)
                                 .child(icon(
                                     "icons/x.svg",
-                                    px(14.),
+                                    px(15.),
                                     theme::hex(theme::ON_PRIMARY_CONTAINER),
                                 )),
                         )
@@ -456,14 +457,15 @@ impl LaddanerApp {
                                 this.handle_omni_submit(v, cx);
                             }))
                             .cursor_pointer()
-                            .h(px(44.))
-                            .px(px(24.))
+                            .flex_shrink_0()
+                            .h(px(46.))
+                            .px(px(26.))
                             .flex()
                             .items_center()
-                            .rounded(px(22.))
+                            .rounded(px(23.))
                             .bg(theme::hex(theme::PRIMARY))
                             .hover(|s| s.opacity(0.92))
-                            .text_base()
+                            .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::hex(theme::ON_PRIMARY))
                             .child(if busy { "…" } else { "Search" }),
@@ -474,6 +476,7 @@ impl LaddanerApp {
                     .id("sb-add-torrent")
                     .on_click(cx.listener(|this, _, _, cx| this.pick_torrent_file(cx)))
                     .cursor_pointer()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -529,6 +532,7 @@ impl LaddanerApp {
                             .flex()
                             .items_center()
                             .gap(px(16.))
+                            .flex_1()
                             .min_w_0()
                             .child(category_avatar(t.parsed.category, px(64.), px(30.)))
                             .child(
@@ -536,18 +540,18 @@ impl LaddanerApp {
                                     .flex()
                                     .flex_col()
                                     .gap(px(4.))
+                                    .flex_1()
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(28.))
+                                            .text_size(px(30.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
-                                            .truncate()
                                             .child(t.parsed.clean_title.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
                                             .child(tags.join("  ·  ")),
                                     ),
@@ -555,6 +559,7 @@ impl LaddanerApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -567,6 +572,7 @@ impl LaddanerApp {
                                         cx.notify();
                                     }))
                                     .cursor_pointer()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -579,7 +585,7 @@ impl LaddanerApp {
                                         theme::hex(theme::CONTAINER_HIGH)
                                     })
                                     .hover(|s| s.opacity(0.92))
-                                    .text_sm()
+                                    .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::hex(if t.sequential {
                                         theme::ON_PRIMARY_CONTAINER
@@ -676,14 +682,14 @@ impl LaddanerApp {
                                     .gap(px(16.))
                                     .child(
                                         div()
-                                            .text_size(px(44.))
+                                            .text_size(px(48.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ACCENT))
                                             .child(format!("{pct}%")),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
                                             .child(if t.active_peers > 0 || completed {
@@ -710,17 +716,17 @@ impl LaddanerApp {
                                     .items_center()
                                     .gap_2()
                                     .px(px(16.))
-                                    .h(px(36.))
-                                    .rounded(px(18.))
+                                    .h(px(38.))
+                                    .rounded(px(19.))
                                     .bg(theme::hex(theme::ACCENT_SOFT))
                                     .child(icon(
                                         "icons/check.svg",
-                                        px(16.),
+                                        px(17.),
                                         theme::hex(theme::ACCENT),
                                     ))
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme::hex(theme::ACCENT))
                                             .child("Ready"),
@@ -732,14 +738,14 @@ impl LaddanerApp {
                                     .gap_2p5()
                                     .child(
                                         div()
-                                            .text_size(px(24.))
+                                            .text_size(px(26.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
                                             .child(format_speed(t.speed_bps)),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(theme::hex(theme::ON_SURFACE_MUTED))
                                             .child(format_eta(remaining, t.speed_bps)),
                                     )
@@ -802,12 +808,13 @@ impl LaddanerApp {
                                     .flex_1()
                                     .child(
                                         div()
+                                            .flex_shrink_0()
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .w(px(42.))
-                                            .h(px(42.))
-                                            .rounded(px(21.))
+                                            .w(px(44.))
+                                            .h(px(44.))
+                                            .rounded(px(22.))
                                             .bg(if done_f {
                                                 theme::hex(theme::ACCENT_SOFT)
                                             } else {
@@ -827,19 +834,21 @@ impl LaddanerApp {
                                     )
                                     .child(
                                         div()
-                                            .text_base()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(17.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if f.selected {
                                                 theme::hex(theme::ON_SURFACE)
                                             } else {
                                                 theme::hex(theme::ON_SURFACE_MUTED)
                                             })
-                                            .truncate()
                                             .child(f.display_path.clone()),
                                     ),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(18.))
@@ -860,15 +869,19 @@ impl LaddanerApp {
                                     )
                                     .child(
                                         div()
-                                            .w(px(74.))
-                                            .text_sm()
+                                            .w(px(92.))
+                                            .flex()
+                                            .justify_end()
+                                            .text_base()
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
                                             .child(format_bytes(f.length)),
                                     )
                                     .child(
                                         div()
-                                            .w(px(44.))
-                                            .text_sm()
+                                            .w(px(52.))
+                                            .flex()
+                                            .justify_end()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme::hex(if done_f {
                                                 theme::ACCENT
@@ -990,24 +1003,24 @@ impl LaddanerApp {
                                         .gap(px(16.))
                                         .min_w_0()
                                         .flex_1()
-                                        .child(category_avatar(item.parsed.category, px(46.), px(22.)))
+                                        .child(category_avatar(item.parsed.category, px(48.), px(22.)))
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(3.))
+                                                .gap(px(4.))
+                                                .flex_1()
                                                 .min_w_0()
                                                 .child(
                                                     div()
-                                                        .text_base()
+                                                        .text_size(px(17.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme::hex(theme::ON_SURFACE))
-                                                        .truncate()
                                                         .child(item.parsed.clean_title.clone()),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_sm()
+                                                        .text_base()
                                                         .text_color(theme::hex(
                                                             theme::ON_SURFACE_MUTED,
                                                         ))
@@ -1017,25 +1030,32 @@ impl LaddanerApp {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap(px(16.))
                                         .child(
                                             div()
-                                                .px(px(12.))
-                                                .h(px(30.))
+                                                .min_w(px(64.))
+                                                .h(px(36.))
+                                                .px(px(14.))
                                                 .flex()
                                                 .items_center()
-                                                .rounded(px(15.))
+                                                .justify_center()
+                                                .rounded(px(18.))
                                                 .bg(theme::hex(theme::ACCENT_SOFT))
-                                                .text_sm()
+                                                .text_base()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme::hex(theme::ACCENT))
                                                 .child(format!("{}", item.seeders)),
                                         )
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .w(px(100.))
+                                                .flex()
+                                                .justify_end()
+                                                .text_base()
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
                                                 .child(format_bytes(item.size_bytes)),
                                         ),
@@ -1121,14 +1141,14 @@ impl LaddanerApp {
                                             .gap(px(2.))
                                             .child(
                                                 div()
-                                                    .text_base()
+                                                    .text_size(px(17.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme::hex(theme::ON_SURFACE))
                                                     .child(s.name.clone()),
                                             )
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .text_color(theme::hex(
                                                         if s.requires_auth() && !s.has_auth() {
                                                             theme::TERTIARY
@@ -1184,6 +1204,7 @@ impl LaddanerApp {
 
     pub fn render_sources_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg_path_open = self.config_path.clone();
+        let log_path_open = laddaner_core::Config::log_file_path();
         let save_dir_display = self
             .config
             .download_dir
@@ -1209,8 +1230,8 @@ impl LaddanerApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .w(px(760.))
-                    .max_h(px(680.))
+                    .w(px(780.))
+                    .max_h(px(720.))
                     .p(px(28.))
                     .gap(px(20.))
                     .rounded(px(32.))
@@ -1225,16 +1246,16 @@ impl LaddanerApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2p5()
+                                    .gap_3()
                                     .child(icon(
                                         "icons/globe.svg",
-                                        px(20.),
+                                        px(22.),
                                         theme::hex(theme::PRIMARY),
                                     ))
                                     .child(
                                         div()
-                                            .text_xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_2xl()
+                                            .font_weight(FontWeight::BOLD)
                                             .child("Sources"),
                                     ),
                             )
@@ -1268,6 +1289,11 @@ impl LaddanerApp {
                                 let signed_in = !src.cookie.trim().is_empty();
                                 let testing = self.source_testing.contains(&id);
                                 let test_status = self.source_test_status.get(&id).cloned();
+                                let test_ok = matches!(&test_status, Some(Ok(_)));
+                                let test_err = match test_status {
+                                    Some(Err(err)) => Some(err),
+                                    _ => None,
+                                };
                                 let fields = self.source_fields.get(&id);
 
                                 div()
@@ -1282,14 +1308,16 @@ impl LaddanerApp {
                                             .flex()
                                             .items_center()
                                             .justify_between()
+                                            .gap(px(12.))
                                             .child(
                                                 div()
                                                     .flex()
                                                     .items_center()
                                                     .gap_3()
+                                                    .min_w_0()
                                                     .child(
                                                         div()
-                                                            .text_lg()
+                                                            .text_xl()
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(if src.enabled {
                                                                 theme::hex(theme::ON_SURFACE)
@@ -1298,24 +1326,17 @@ impl LaddanerApp {
                                                             })
                                                             .child(src.name.clone()),
                                                     )
-                                                    .when_some(test_status, |row, res| match res {
-                                                        Ok(_) => row.child(icon(
+                                                    .when(test_ok, |row| {
+                                                        row.child(icon(
                                                             "icons/check.svg",
-                                                            px(18.),
+                                                            px(20.),
                                                             theme::hex(theme::ACCENT),
-                                                        )),
-                                                        Err(err) => row.child(
-                                                            div()
-                                                                .text_sm()
-                                                                .text_color(theme::hex(
-                                                                    theme::TERTIARY,
-                                                                ))
-                                                                .child(err),
-                                                        ),
+                                                        ))
                                                     }),
                                             )
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(12.))
@@ -1343,11 +1364,11 @@ impl LaddanerApp {
                                                                     },
                                                                 ))
                                                                 .cursor_pointer()
-                                                                .h(px(38.))
-                                                                .px(px(16.))
+                                                                .h(px(42.))
+                                                                .px(px(18.))
                                                                 .flex()
                                                                 .items_center()
-                                                                .rounded(px(19.))
+                                                                .rounded(px(21.))
                                                                 .bg(if signed_in {
                                                                     theme::hex(theme::CONTAINER_HIGH)
                                                                 } else {
@@ -1356,7 +1377,7 @@ impl LaddanerApp {
                                                                     )
                                                                 })
                                                                 .hover(|s| s.opacity(0.9))
-                                                                .text_sm()
+                                                                .text_base()
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(if signed_in {
                                                                     theme::hex(
@@ -1423,7 +1444,7 @@ impl LaddanerApp {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .w(px(210.))
+                                                                    .w(px(220.))
                                                                     .child(f.proxy.clone()),
                                                             ),
                                                     ),
@@ -1442,11 +1463,24 @@ impl LaddanerApp {
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(px(210.))
+                                                            .w(px(220.))
                                                             .child(f.proxy.clone()),
                                                     ),
                                             )
                                         }
+                                    })
+                                    .when_some(test_err, |card, err| {
+                                        card.child(
+                                            div()
+                                                .px(px(16.))
+                                                .py(px(12.))
+                                                .rounded(px(16.))
+                                                .bg(theme::hex(theme::ERROR_CONTAINER))
+                                                .text_base()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme::hex(theme::ON_ERROR_CONTAINER))
+                                                .child(err),
+                                        )
                                     })
                             })),
                     )
@@ -1471,17 +1505,17 @@ impl LaddanerApp {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .h(px(44.))
-                                            .px(px(16.))
-                                            .rounded(px(22.))
+                                            .h(px(46.))
+                                            .px(px(18.))
+                                            .rounded(px(23.))
                                             .bg(theme::hex(theme::CONTAINER_HIGH))
                                             .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme::hex(theme::ON_SURFACE))
                                             .child(icon(
                                                 "icons/folder.svg",
-                                                px(17.),
+                                                px(18.),
                                                 theme::hex(theme::PRIMARY),
                                             ))
                                             .child(save_dir_display),
@@ -1495,15 +1529,34 @@ impl LaddanerApp {
                                             .cursor_pointer()
                                             .flex()
                                             .items_center()
-                                            .h(px(44.))
-                                            .px(px(16.))
-                                            .rounded(px(22.))
+                                            .h(px(46.))
+                                            .px(px(18.))
+                                            .rounded(px(23.))
                                             .bg(theme::hex(theme::CONTAINER_HIGH))
                                             .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
-                                            .text_sm()
+                                            .text_base()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
                                             .child("config.toml"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("open-log-file")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_path(&log_path_open, cx);
+                                            }))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(46.))
+                                            .px(px(18.))
+                                            .rounded(px(23.))
+                                            .bg(theme::hex(theme::CONTAINER_HIGH))
+                                            .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+                                            .text_base()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
+                                            .child("Logs"),
                                     ),
                             )
                             .child(
@@ -1514,16 +1567,16 @@ impl LaddanerApp {
                                     .flex()
                                     .items_center()
                                     .gap_2p5()
-                                    .h(px(48.))
-                                    .px(px(26.))
-                                    .rounded(px(24.))
+                                    .h(px(50.))
+                                    .px(px(28.))
+                                    .rounded(px(25.))
                                     .bg(theme::hex(theme::PRIMARY))
-                                    .text_base()
+                                    .text_size(px(17.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::hex(theme::ON_PRIMARY))
                                     .child(icon(
                                         "icons/check.svg",
-                                        px(18.),
+                                        px(19.),
                                         theme::hex(theme::ON_PRIMARY),
                                     ))
                                     .child("Save"),
@@ -1560,7 +1613,7 @@ impl LaddanerApp {
                     .flex()
                     .flex_col()
                     .gap(px(20.))
-                    .w(px(460.))
+                    .w(px(500.))
                     .p(px(28.))
                     .rounded(px(32.))
                     .bg(theme::hex(theme::SURFACE))
@@ -1590,7 +1643,7 @@ impl LaddanerApp {
                                     ))
                                     .child(
                                         div()
-                                            .text_xl()
+                                            .text_2xl()
                                             .font_weight(FontWeight::BOLD)
                                             .child(if dl_only {
                                                 "Download-Only Guard"
@@ -1645,7 +1698,7 @@ impl LaddanerApp {
                                 .items_center()
                                 .justify_center()
                                 .gap_2()
-                                .text_sm()
+                                .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::hex(if rep.passed {
                                     theme::ACCENT
@@ -1654,7 +1707,7 @@ impl LaddanerApp {
                                 }))
                                 .child(icon(
                                     "icons/check.svg",
-                                    px(16.),
+                                    px(18.),
                                     theme::hex(if rep.passed {
                                         theme::ACCENT
                                     } else {
@@ -1672,15 +1725,15 @@ impl LaddanerApp {
                             .id("run-self-test-btn")
                             .on_click(cx.listener(|this, _, _, cx| this.trigger_self_test(cx)))
                             .cursor_pointer()
-                            .h(px(50.))
+                            .h(px(54.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .gap_2p5()
-                            .rounded(px(25.))
+                            .rounded(px(27.))
                             .bg(theme::hex(theme::PRIMARY))
                             .hover(|s| s.opacity(0.92))
-                            .text_base()
+                            .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::hex(theme::ON_PRIMARY))
                             .child(icon(
@@ -1729,9 +1782,9 @@ impl LaddanerApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .gap(px(18.))
-                    .w(px(640.))
-                    .max_h(px(620.))
+                    .gap(px(20.))
+                    .w(px(720.))
+                    .max_h(px(680.))
                     .p(px(28.))
                     .rounded(px(32.))
                     .bg(theme::hex(theme::SURFACE))
@@ -1739,27 +1792,28 @@ impl LaddanerApp {
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
                             .gap_4()
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap(px(14.))
+                                    .items_start()
+                                    .gap(px(16.))
+                                    .flex_1()
                                     .min_w_0()
-                                    .child(category_avatar(parsed.category, px(44.), px(20.)))
+                                    .child(category_avatar(parsed.category, px(48.), px(22.)))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
-                                            .gap(px(2.))
+                                            .gap(px(4.))
+                                            .flex_1()
                                             .min_w_0()
                                             .child(
                                                 div()
-                                                    .text_xl()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .truncate()
+                                                    .text_2xl()
+                                                    .font_weight(FontWeight::BOLD)
                                                     .child(parsed.clean_title),
                                             )
                                             .child(
@@ -1767,11 +1821,11 @@ impl LaddanerApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap_3()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .text_color(theme::hex(theme::ON_SURFACE_MUTED))
                                                     .child(format_bytes(selected_bytes))
                                                     .when_some(pf.seeders, |row, s| {
-                                                        row.child(format!("{s} seeders"))
+                                                        row.child(format!("·  {s} seeders"))
                                                     }),
                                             ),
                                     ),
@@ -1790,9 +1844,7 @@ impl LaddanerApp {
                     .child(
                         div()
                             .id("preflight-file-list")
-                            .flex_1()
-                            .min_h(px(120.))
-                            .max_h(px(300.))
+                            .max_h(px(340.))
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
@@ -1817,9 +1869,9 @@ impl LaddanerApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap_3()
-                                    .px(px(16.))
-                                    .py(px(12.))
+                                    .gap_4()
+                                    .px(px(18.))
+                                    .py(px(14.))
                                     .rounded_tl(top_r)
                                     .rounded_tr(top_r)
                                     .rounded_bl(bot_r)
@@ -1830,14 +1882,16 @@ impl LaddanerApp {
                                             .flex()
                                             .items_center()
                                             .gap_3()
+                                            .flex_1()
                                             .min_w_0()
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .w(px(24.))
-                                                    .h(px(24.))
+                                                    .w(px(26.))
+                                                    .h(px(26.))
                                                     .rounded(px(8.))
                                                     .bg(if selected {
                                                         theme::hex(theme::PRIMARY)
@@ -1847,26 +1901,28 @@ impl LaddanerApp {
                                                     .when(selected, |box_el| {
                                                         box_el.child(icon(
                                                             "icons/check.svg",
-                                                            px(15.),
+                                                            px(16.),
                                                             theme::hex(theme::ON_PRIMARY),
                                                         ))
                                                     }),
                                             )
                                             .child(
                                                 div()
-                                                    .text_base()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(17.))
                                                     .text_color(if selected {
                                                         theme::hex(theme::ON_SURFACE)
                                                     } else {
                                                         theme::hex(theme::ON_SURFACE_MUTED)
                                                     })
-                                                    .truncate()
                                                     .child(f.display_path.clone()),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .flex_shrink_0()
+                                            .text_base()
                                             .text_color(theme::hex(theme::ON_SURFACE_MUTED))
                                             .child(format_bytes(f.length)),
                                     )
@@ -1890,17 +1946,17 @@ impl LaddanerApp {
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .h(px(50.))
-                                    .px(px(18.))
-                                    .rounded(if pf.sequential { px(25.) } else { px(16.) })
+                                    .gap_2p5()
+                                    .h(px(52.))
+                                    .px(px(20.))
+                                    .rounded(if pf.sequential { px(26.) } else { px(16.) })
                                     .bg(if pf.sequential {
                                         theme::hex(theme::PRIMARY_CONTAINER)
                                     } else {
                                         theme::hex(theme::CONTAINER_HIGH)
                                     })
                                     .hover(|s| s.opacity(0.92))
-                                    .text_sm()
+                                    .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::hex(if pf.sequential {
                                         theme::ON_PRIMARY_CONTAINER
@@ -1909,14 +1965,14 @@ impl LaddanerApp {
                                     }))
                                     .child(icon(
                                         "icons/zap.svg",
-                                        px(17.),
+                                        px(18.),
                                         theme::hex(if pf.sequential {
                                             theme::PRIMARY
                                         } else {
                                             theme::ON_SURFACE_VARIANT
                                         }),
                                     ))
-                                    .child("Sequential"),
+                                    .child("Stream in order"),
                             )
                             .child(
                                 div()
@@ -1928,15 +1984,15 @@ impl LaddanerApp {
                                     .flex()
                                     .items_center()
                                     .gap_2p5()
-                                    .h(px(50.))
+                                    .h(px(52.))
                                     .px(px(28.))
-                                    .rounded(px(25.))
+                                    .rounded(px(26.))
                                     .bg(if dl_only {
                                         theme::hex(theme::PRIMARY)
                                     } else {
                                         theme::hex(theme::TERTIARY)
                                     })
-                                    .text_base()
+                                    .text_size(px(17.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if dl_only {
                                         theme::hex(theme::ON_PRIMARY)
@@ -1945,14 +2001,14 @@ impl LaddanerApp {
                                     })
                                     .child(icon(
                                         "icons/arrow-down.svg",
-                                        px(18.),
+                                        px(19.),
                                         if dl_only {
                                             theme::hex(theme::ON_PRIMARY)
                                         } else {
                                             theme::hex(theme::ON_TERTIARY)
                                         },
                                     ))
-                                    .child("Pull"),
+                                    .child("Download"),
                             ),
                     ),
             )
@@ -2105,7 +2161,7 @@ impl LaddanerApp {
                                 .py(px(12.))
                                 .rounded(px(16.))
                                 .bg(theme::hex(theme::ERROR_CONTAINER))
-                                .text_sm()
+                                .text_base()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme::hex(theme::ON_ERROR_CONTAINER))
                                 .child(err.clone()),
@@ -2170,6 +2226,7 @@ impl LaddanerApp {
             .id(id.into())
             .on_click(on_click)
             .cursor_pointer()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -2200,6 +2257,7 @@ impl LaddanerApp {
             .id(id.into())
             .on_click(on_click)
             .cursor_pointer()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -2284,7 +2342,7 @@ impl LaddanerApp {
             .when(active, |el| {
                 el.child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::hex(theme::ON_PRIMARY))
                         .child(label),
@@ -2307,17 +2365,18 @@ impl LaddanerApp {
                 cx.notify();
             }))
             .cursor_pointer()
-            .h(px(40.))
-            .px(px(18.))
+            .flex_shrink_0()
+            .h(px(44.))
+            .px(px(20.))
             .flex()
             .items_center()
-            .rounded(px(20.))
+            .rounded(px(22.))
             .bg(if active {
                 theme::hex(theme::ACCENT_SOFT)
             } else {
                 theme::hex(theme::CONTAINER)
             })
-            .text_sm()
+            .text_base()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::hex(if active {
                 theme::ACCENT
@@ -2343,17 +2402,18 @@ impl LaddanerApp {
                 cx.notify();
             }))
             .cursor_pointer()
-            .h(px(40.))
-            .px(px(18.))
+            .flex_shrink_0()
+            .h(px(44.))
+            .px(px(20.))
             .flex()
             .items_center()
-            .rounded(px(20.))
+            .rounded(px(22.))
             .bg(if active {
                 theme::hex(theme::SECONDARY_CONTAINER)
             } else {
                 theme::hex(theme::CONTAINER)
             })
-            .text_sm()
+            .text_base()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::hex(if active {
                 theme::ON_SECONDARY_CONTAINER
@@ -2380,17 +2440,17 @@ impl LaddanerApp {
             .px(px(10.))
             .rounded(px(22.))
             .bg(theme::hex(theme::CONTAINER))
-            .child(icon(svg_path, px(20.), theme::hex(color)))
+            .child(icon(svg_path, px(22.), theme::hex(color)))
             .child(
                 div()
-                    .text_lg()
+                    .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme::hex(color))
                     .child(value),
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme::hex(theme::ON_SURFACE_MUTED))
                     .child(label),
             )
