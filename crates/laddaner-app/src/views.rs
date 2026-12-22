@@ -706,15 +706,31 @@ impl LaddanerApp {
                                     })
                                     .when(stream_only || has_media, |row| {
                                         let cid = id.clone();
-                                        row.child(self.m3_icon_btn(
-                                            "stage-copy-stream",
-                                            "icons/link.svg",
-                                            false,
-                                            false,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.copy_stream_url(&cid, None, cx);
-                                            }),
-                                        ))
+                                        row.child(
+                                            div()
+                                                .id("stage-copy-stream")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_stream_url(&cid, None, cx);
+                                                }))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(46.))
+                                                .px(px(18.))
+                                                .rounded(px(23.))
+                                                .bg(theme::hex(theme::CONTAINER_HIGH))
+                                                .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
+                                                .child(icon(
+                                                    "icons/link.svg",
+                                                    px(17.),
+                                                    theme::hex(theme::ON_SURFACE_VARIANT),
+                                                ))
+                                                .child("Copy URL"),
+                                        )
                                     })
                                     .when(!stream_only && has_media && !completed, |row| {
                                         let seq_id = id.clone();
@@ -958,15 +974,23 @@ impl LaddanerApp {
                                             .w(px(44.))
                                             .h(px(44.))
                                             .rounded(px(22.))
-                                            .bg(if done_f {
+                                            .bg(if is_streaming_file {
+                                                theme::hex_alpha(theme::ON_PRIMARY_CONTAINER, 0x24)
+                                            } else if done_f {
                                                 theme::hex(theme::ACCENT_SOFT)
                                             } else {
                                                 theme::hex(theme::CONTAINER_HIGH)
                                             })
                                             .child(icon(
-                                                f_icon,
-                                                px(20.),
-                                                theme::hex(if done_f {
+                                                if is_streaming_file {
+                                                    "icons/play.svg"
+                                                } else {
+                                                    f_icon
+                                                },
+                                                px(if is_streaming_file { 16. } else { 20. }),
+                                                theme::hex(if is_streaming_file {
+                                                    theme::PRIMARY
+                                                } else if done_f {
                                                     theme::ACCENT
                                                 } else if f.selected {
                                                     theme::ON_SURFACE
@@ -995,44 +1019,59 @@ impl LaddanerApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(18.))
-                                    .child(
-                                        div()
-                                            .w(px(96.))
-                                            .h(px(8.))
-                                            .rounded(px(4.))
-                                            .bg(theme::hex(theme::CONTAINER_HIGHEST))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .rounded(px(4.))
-                                                    .w(px(96. * f.progress.clamp(0.0, 1.0)))
-                                                    .bg(theme::hex(theme::ACCENT)),
-                                            ),
-                                    )
+                                    .when(!stream_only, |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(96.))
+                                                .h(px(8.))
+                                                .rounded(px(4.))
+                                                .bg(if is_streaming_file {
+                                                    theme::hex_alpha(
+                                                        theme::ON_PRIMARY_CONTAINER,
+                                                        0x29,
+                                                    )
+                                                } else {
+                                                    theme::hex(theme::CONTAINER_HIGHEST)
+                                                })
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .rounded(px(4.))
+                                                        .w(px(96. * f.progress.clamp(0.0, 1.0)))
+                                                        .bg(theme::hex(theme::ACCENT)),
+                                                ),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .w(px(92.))
                                             .flex()
                                             .justify_end()
                                             .text_base()
-                                            .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
+                                            .text_color(if is_streaming_file {
+                                                theme::hex(theme::ON_PRIMARY_CONTAINER)
+                                            } else {
+                                                theme::hex(theme::ON_SURFACE_VARIANT)
+                                            })
                                             .child(format_bytes(f.length)),
                                     )
-                                    .child(
-                                        div()
-                                            .w(px(52.))
-                                            .flex()
-                                            .justify_end()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::hex(if done_f {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::ON_SURFACE_VARIANT
-                                            }))
-                                            .child(format!("{pct_f}%")),
-                                    ),
+                                    .when(!stream_only, |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(52.))
+                                                .flex()
+                                                .justify_end()
+                                                .text_base()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(if done_f {
+                                                    theme::ACCENT
+                                                } else {
+                                                    theme::ON_SURFACE_VARIANT
+                                                }))
+                                                .child(format!("{pct_f}%")),
+                                        )
+                                    }),
                             )
                     })),
             )
