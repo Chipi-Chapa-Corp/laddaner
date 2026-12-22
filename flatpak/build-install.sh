@@ -12,21 +12,23 @@ DIST_DIR="$ROOT/dist"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
 TARGET_DIR="$ROOT/target-flatpak"
 
-flatpak run --user \
-  --filesystem="$ROOT:rw" \
-  --filesystem="$CARGO_HOME_DIR:rw" \
-  --share=network \
-  --command=sh \
-  "$SDK" -c "
-    set -euo pipefail
-    export PATH='/usr/lib/sdk/rust-stable/bin:/usr/bin:/bin'
-    export CARGO_HOME='$CARGO_HOME_DIR'
-    export RUSTC='/usr/lib/sdk/rust-stable/bin/rustc'
-    cd '$ROOT'
-    /usr/lib/sdk/rust-stable/bin/cargo build --release --locked --target-dir '$TARGET_DIR' --bin laddaner
-  "
+BIN="${LADDANER_BIN:-$TARGET_DIR/release/laddaner}"
+if [[ -z "${LADDANER_BIN:-}" ]]; then
+  flatpak run --user \
+    --filesystem="$ROOT:rw" \
+    --filesystem="$CARGO_HOME_DIR:rw" \
+    --share=network \
+    --command=sh \
+    "$SDK" -c "
+      set -euo pipefail
+      export PATH='/usr/lib/sdk/rust-stable/bin:/usr/bin:/bin'
+      export CARGO_HOME='$CARGO_HOME_DIR'
+      export RUSTC='/usr/lib/sdk/rust-stable/bin/rustc'
+      cd '$ROOT'
+      /usr/lib/sdk/rust-stable/bin/cargo build --release --locked --target-dir '$TARGET_DIR' --bin laddaner
+    "
+fi
 
-BIN="$TARGET_DIR/release/laddaner"
 test -x "$BIN"
 
 rm -rf "$BUILD_DIR"
@@ -40,7 +42,9 @@ ostree --repo="$REPO_DIR" config set core.min-free-space-percent 0
 flatpak build-init "$BUILD_DIR" "$APP_ID" "$SDK" "$RUNTIME"
 install -Dm755 "$BIN" "$BUILD_DIR/files/bin/laddaner"
 install -Dm644 "$ROOT/assets/${APP_ID}.desktop" "$BUILD_DIR/files/share/applications/${APP_ID}.desktop"
-install -Dm644 "$ROOT/assets/${APP_ID}.svg" "$BUILD_DIR/files/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
+for sz in 128 256 512; do
+  install -Dm644 "$ROOT/assets/icons/${sz}x${sz}/${APP_ID}.png" "$BUILD_DIR/files/share/icons/hicolor/${sz}x${sz}/apps/${APP_ID}.png"
+done
 install -Dm644 "$ROOT/assets/${APP_ID}.metainfo.xml" "$BUILD_DIR/files/share/metainfo/${APP_ID}.metainfo.xml"
 
 flatpak build-finish "$BUILD_DIR" \

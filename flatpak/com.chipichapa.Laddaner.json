@@ -26,7 +26,9 @@
         "cargo build --release --locked --bin laddaner",
         "install -Dm755 target/release/laddaner /app/bin/laddaner",
         "install -Dm644 assets/com.chipichapa.Laddaner.desktop /app/share/applications/com.chipichapa.Laddaner.desktop",
-        "install -Dm644 assets/com.chipichapa.Laddaner.svg /app/share/icons/hicolor/scalable/apps/com.chipichapa.Laddaner.svg",
+        "install -Dm644 assets/icons/128x128/com.chipichapa.Laddaner.png /app/share/icons/hicolor/128x128/apps/com.chipichapa.Laddaner.png",
+        "install -Dm644 assets/icons/256x256/com.chipichapa.Laddaner.png /app/share/icons/hicolor/256x256/apps/com.chipichapa.Laddaner.png",
+        "install -Dm644 assets/icons/512x512/com.chipichapa.Laddaner.png /app/share/icons/hicolor/512x512/apps/com.chipichapa.Laddaner.png",
         "install -Dm644 assets/com.chipichapa.Laddaner.metainfo.xml /app/share/metainfo/com.chipichapa.Laddaner.metainfo.xml"
       ],
       "sources": [
