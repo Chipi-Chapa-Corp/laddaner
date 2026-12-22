@@ -171,7 +171,13 @@ impl LaddanerApp {
                                                     } else {
                                                         theme::ON_SURFACE_VARIANT
                                                     }))
-                                                    .child(if done {
+                                                    .child(if t.stream_only {
+                                                        if t.speed_bps > 1024.0 {
+                                                            format_speed(t.speed_bps)
+                                                        } else {
+                                                            "Streaming".to_string()
+                                                        }
+                                                    } else if done {
                                                         "Ready".to_string()
                                                     } else {
                                                         format_speed(t.speed_bps)
@@ -180,7 +186,11 @@ impl LaddanerApp {
                                             .child(
                                                 div()
                                                     .text_color(theme::hex(theme::ON_SURFACE_MUTED))
-                                                    .child(format!("{pct}%")),
+                                                    .child(if t.stream_only {
+                                                        "RAM".to_string()
+                                                    } else {
+                                                        format!("{pct}%")
+                                                    }),
                                             ),
                                     )
                                     .child(
@@ -496,11 +506,17 @@ impl LaddanerApp {
         let id = t.id.clone();
         let completed = t.status == TorrentStatus::Completed;
         let paused = t.status == TorrentStatus::Paused;
+        let stream_only = t.stream_only;
+        let has_media = t.files.iter().any(|f| f.selected && f.is_media);
         let pct = (t.progress * 100.0).round() as u32;
         let remaining = t.selected_bytes.saturating_sub(t.downloaded_bytes);
         let primary_path = t.primary_path.clone();
+        let clean_title_for_watch = t.parsed.clean_title.clone();
 
         let mut tags = Vec::new();
+        if stream_only {
+            tags.push("Stream · 0 B disk".to_string());
+        }
         if let Some(res) = &t.parsed.resolution {
             tags.push(res.clone());
         }
@@ -558,45 +574,101 @@ impl LaddanerApp {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child({
+                            .when(!stream_only, |row| {
                                 let seq_id = id.clone();
-                                div()
-                                    .id("stage-seq")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.engine.toggle_sequential(&seq_id);
-                                        cx.notify();
-                                    }))
-                                    .cursor_pointer()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(52.))
-                                    .px(px(18.))
-                                    .rounded(if t.sequential { px(26.) } else { px(18.) })
-                                    .bg(if t.sequential {
-                                        theme::hex(theme::PRIMARY_CONTAINER)
-                                    } else {
-                                        theme::hex(theme::CONTAINER_HIGH)
-                                    })
-                                    .hover(|s| s.opacity(0.92))
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::hex(if t.sequential {
-                                        theme::ON_PRIMARY_CONTAINER
-                                    } else {
-                                        theme::ON_SURFACE_VARIANT
-                                    }))
-                                    .child(icon(
-                                        "icons/zap.svg",
-                                        px(18.),
-                                        theme::hex(if t.sequential {
-                                            theme::PRIMARY
+                                row.child(
+                                    div()
+                                        .id("stage-seq")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.engine.toggle_sequential(&seq_id);
+                                            cx.notify();
+                                        }))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(px(52.))
+                                        .px(px(18.))
+                                        .rounded(if t.sequential { px(26.) } else { px(18.) })
+                                        .bg(if t.sequential {
+                                            theme::hex(theme::PRIMARY_CONTAINER)
+                                        } else {
+                                            theme::hex(theme::CONTAINER_HIGH)
+                                        })
+                                        .hover(|s| s.opacity(0.92))
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::hex(if t.sequential {
+                                            theme::ON_PRIMARY_CONTAINER
                                         } else {
                                             theme::ON_SURFACE_VARIANT
-                                        }),
-                                    ))
-                                    .child("Stream")
+                                        }))
+                                        .child(icon(
+                                            "icons/zap.svg",
+                                            px(18.),
+                                            theme::hex(if t.sequential {
+                                                theme::PRIMARY
+                                            } else {
+                                                theme::ON_SURFACE_VARIANT
+                                            }),
+                                        ))
+                                        .child("In order"),
+                                )
+                            })
+                            .when(stream_only || has_media, |row| {
+                                let wid = id.clone();
+                                let wtitle = clean_title_for_watch.clone();
+                                let primary_watch = stream_only || !completed;
+                                row.child(
+                                    div()
+                                        .id("stage-watch")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.watch_torrent_file(&wid, None, &wtitle, cx);
+                                        }))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(px(52.))
+                                        .px(px(22.))
+                                        .rounded(px(26.))
+                                        .bg(if primary_watch {
+                                            theme::hex(theme::PRIMARY)
+                                        } else {
+                                            theme::hex(theme::PRIMARY_CONTAINER)
+                                        })
+                                        .hover(|s| s.opacity(0.92))
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::hex(if primary_watch {
+                                            theme::ON_PRIMARY
+                                        } else {
+                                            theme::ON_PRIMARY_CONTAINER
+                                        }))
+                                        .child(icon(
+                                            "icons/play.svg",
+                                            px(16.),
+                                            theme::hex(if primary_watch {
+                                                theme::ON_PRIMARY
+                                            } else {
+                                                theme::PRIMARY
+                                            }),
+                                        ))
+                                        .child("Watch"),
+                                )
+                            })
+                            .when(stream_only || has_media, |row| {
+                                let cid = id.clone();
+                                row.child(self.m3_action_circle(
+                                    "stage-copy-stream",
+                                    "icons/link.svg",
+                                    false,
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.copy_stream_url(&cid, None, cx);
+                                    }),
+                                ))
                             })
                             .when(!completed, |row| {
                                 let pid = id.clone();
@@ -615,7 +687,7 @@ impl LaddanerApp {
                                     }),
                                 ))
                             })
-                            .when(completed || t.sequential, |row| {
+                            .when(!stream_only && (completed || !has_media), |row| {
                                 row.child(
                                     div()
                                         .id("stage-open")
@@ -680,14 +752,24 @@ impl LaddanerApp {
                                             .text_size(px(48.))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme::hex(theme::ACCENT))
-                                            .child(format!("{pct}%")),
+                                            .child(if stream_only {
+                                                format_bytes(t.ram_cached_bytes)
+                                            } else {
+                                                format!("{pct}%")
+                                            }),
                                     )
                                     .child(
                                         div()
                                             .text_base()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::hex(theme::ON_SURFACE_VARIANT))
-                                            .child(if t.active_peers > 0 || completed {
+                                            .child(if stream_only {
+                                                format!(
+                                                    "in RAM  ·  0 B on disk  ·  {} {}",
+                                                    t.active_peers,
+                                                    if t.active_peers == 1 { "peer" } else { "peers" }
+                                                )
+                                            } else if t.active_peers > 0 || completed {
                                                 format!(
                                                     "{} / {}  ·  {} {}",
                                                     format_bytes(t.downloaded_bytes),
@@ -742,7 +824,11 @@ impl LaddanerApp {
                                         div()
                                             .text_base()
                                             .text_color(theme::hex(theme::ON_SURFACE_MUTED))
-                                            .child(format_eta(remaining, t.speed_bps)),
+                                            .child(if stream_only {
+                                                "RAM buffer".to_string()
+                                            } else {
+                                                format_eta(remaining, t.speed_bps)
+                                            }),
                                     )
                             }),
                     )
@@ -767,6 +853,9 @@ impl LaddanerApp {
                     .children(t.files.iter().enumerate().map(|(i, f)| {
                         let f_idx = f.index;
                         let tid_inner = id.clone();
+                        let f_name = f.display_path.clone();
+                        let f_is_media = f.is_media;
+                        let is_streaming_file = t.stream_file_index == Some(f_idx);
                         let pct_f = (f.progress * 100.0).round() as u32;
                         let f_icon = file_icon_path(&f.display_path);
                         let done_f = f.progress >= 0.999;
@@ -778,8 +867,12 @@ impl LaddanerApp {
                         div()
                             .id(SharedString::from(format!("f-row-{f_idx}")))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.engine.toggle_file_selection(&tid_inner, f_idx);
-                                cx.notify();
+                                if stream_only && f_is_media {
+                                    this.watch_torrent_file(&tid_inner, Some(f_idx), &f_name, cx);
+                                } else {
+                                    this.engine.toggle_file_selection(&tid_inner, f_idx);
+                                    cx.notify();
+                                }
                             }))
                             .cursor_pointer()
                             .flex()
@@ -792,8 +885,14 @@ impl LaddanerApp {
                             .rounded_tr(top_r)
                             .rounded_bl(bot_r)
                             .rounded_br(bot_r)
-                            .bg(theme::hex(theme::CONTAINER))
-                            .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGH)))
+                            .bg(if is_streaming_file {
+                                theme::hex(theme::PRIMARY_CONTAINER)
+                            } else {
+                                theme::hex(theme::CONTAINER)
+                            })
+                            .when(!is_streaming_file, |el| {
+                                el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGH)))
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -1760,6 +1859,11 @@ impl LaddanerApp {
             .map(|f| f.length)
             .sum();
         let dl_only = self.config.protection.download_only;
+        let has_media = pf
+            .meta
+            .files
+            .iter()
+            .any(|f| pf.selected_files.contains(&f.index) && f.is_media);
         let file_count = pf.meta.files.len();
 
         div()
@@ -1973,39 +2077,73 @@ impl LaddanerApp {
                             )
                             .child(
                                 div()
-                                    .id("preflight-confirm")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_preflight(cx);
-                                    }))
-                                    .cursor_pointer()
                                     .flex()
                                     .items_center()
-                                    .gap_2p5()
-                                    .h(px(52.))
-                                    .px(px(28.))
-                                    .rounded(px(26.))
-                                    .bg(if dl_only {
-                                        theme::hex(theme::PRIMARY)
-                                    } else {
-                                        theme::hex(theme::TERTIARY)
+                                    .gap(px(10.))
+                                    .when(has_media, |row| {
+                                        row.child(
+                                            div()
+                                                .id("preflight-stream")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.confirm_preflight_stream(cx);
+                                                }))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .h(px(52.))
+                                                .px(px(24.))
+                                                .rounded(px(26.))
+                                                .bg(theme::hex(theme::PRIMARY_CONTAINER))
+                                                .hover(|s| s.opacity(0.92))
+                                                .text_size(px(17.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme::hex(theme::ON_PRIMARY_CONTAINER))
+                                                .child(icon(
+                                                    "icons/play.svg",
+                                                    px(16.),
+                                                    theme::hex(theme::PRIMARY),
+                                                ))
+                                                .child("Stream"),
+                                        )
                                     })
-                                    .text_size(px(17.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if dl_only {
-                                        theme::hex(theme::ON_PRIMARY)
-                                    } else {
-                                        theme::hex(theme::ON_TERTIARY)
-                                    })
-                                    .child(icon(
-                                        "icons/arrow-down.svg",
-                                        px(19.),
-                                        if dl_only {
-                                            theme::hex(theme::ON_PRIMARY)
-                                        } else {
-                                            theme::hex(theme::ON_TERTIARY)
-                                        },
-                                    ))
-                                    .child("Download"),
+                                    .child(
+                                        div()
+                                            .id("preflight-confirm")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.confirm_preflight(cx);
+                                            }))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .h(px(52.))
+                                            .px(px(28.))
+                                            .rounded(px(26.))
+                                            .bg(if dl_only {
+                                                theme::hex(theme::PRIMARY)
+                                            } else {
+                                                theme::hex(theme::TERTIARY)
+                                            })
+                                            .hover(|s| s.opacity(0.92))
+                                            .text_size(px(17.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if dl_only {
+                                                theme::hex(theme::ON_PRIMARY)
+                                            } else {
+                                                theme::hex(theme::ON_TERTIARY)
+                                            })
+                                            .child(icon(
+                                                "icons/arrow-down.svg",
+                                                px(19.),
+                                                if dl_only {
+                                                    theme::hex(theme::ON_PRIMARY)
+                                                } else {
+                                                    theme::hex(theme::ON_TERTIARY)
+                                                },
+                                            ))
+                                            .child("Download"),
+                                    ),
                             ),
                     ),
             )

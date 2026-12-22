@@ -29,6 +29,7 @@
 ## Features
 
 - **Download-only by default** — One big toggle to block all uploading, with a built-in self-test that verifies `0 B` sent.
+- **0-upload streaming without download** — Click **Stream** to play videos instantly in your media player from a bounded RAM buffer with zero disk writes and full seeking.
 - **Built-in tracker search** — Search RuTracker, NNM-Club, and Prowlarr / Jackett right from the app, including one-click browser sign-in.
 - **Pre-flight file picker** — Pick exactly which files to pull before starting, skip junk automatically, and stream in order.
 - **Native & fast** — Written in Rust with GPUI for instant startup, smooth rendering, and low memory usage.

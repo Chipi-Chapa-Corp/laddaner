@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -21,6 +22,23 @@ pub const DEFAULT_TRACKERS: &[&str] = &[
 const UDP_MAGIC: u64 = 0x417_2710_1980;
 const MAX_METAINFO_BYTES: usize = 4_000_000;
 const MAX_TRACKER_BODY_BYTES: usize = 1_000_000;
+
+fn shared_tracker_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(4))
+            .pool_max_idle_per_host(8)
+            .user_agent("qBittorrent/5.0.3")
+            .build()
+            .expect("tracker HTTP client")
+    })
+}
+
+fn port_one_trackers() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TrackerSwarmInfo {
@@ -59,12 +77,19 @@ async fn resolve_target(host: &str, port: u16, public_only: bool) -> Result<Sock
     let addrs = timeout(Duration::from_secs(3), lookup_host((host, port)))
         .await
         .context("DNS lookup timed out")??;
+    let mut fallback_v6 = None;
     for addr in addrs {
-        if addr.is_ipv4() && (!public_only || is_global_ip(addr.ip())) {
+        if public_only && !is_global_ip(addr.ip()) {
+            continue;
+        }
+        if addr.is_ipv4() {
             return Ok(addr);
         }
+        if fallback_v6.is_none() {
+            fallback_v6 = Some(addr);
+        }
     }
-    bail!("no allowed IPv4 address for {host}:{port}")
+    fallback_v6.ok_or_else(|| anyhow!("no allowed address for {host}:{port}"))
 }
 
 pub fn tracker_urls_for(trackers: &[String]) -> Vec<String> {
@@ -230,16 +255,31 @@ async fn announce_udp(
     let host = parsed.host_str().ok_or_else(|| anyhow!("missing host"))?;
     let port = parsed.port().unwrap_or(80);
     let addr = resolve_target(host, port, public_only).await?;
-    let sock = UdpSocket::bind("0.0.0.0:0").await?;
+    let bind_addr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let sock = UdpSocket::bind(bind_addr).await?;
     sock.connect(addr).await?;
+
+    let cache_key = format!("udp://{host}:{port}");
+    let prefer_port_one = port_one_trackers().lock().unwrap().contains(&cache_key);
+    if prefer_port_one {
+        return announce_udp_with_port(&sock, info_hash, left, public_only, 1).await;
+    }
 
     let peers = announce_udp_with_port(&sock, info_hash, left, public_only, 0).await;
     match peers {
         Ok(info) if !info.peers.is_empty() => Ok(info),
-        Ok(empty_info) => announce_udp_with_port(&sock, info_hash, left, public_only, 1)
-            .await
-            .or(Ok(empty_info)),
-        Err(_) => announce_udp_with_port(&sock, info_hash, left, public_only, 1).await,
+        Ok(empty_info) => match announce_udp_with_port(&sock, info_hash, left, public_only, 1).await {
+            Ok(info) if !info.peers.is_empty() => {
+                port_one_trackers().lock().unwrap().insert(cache_key);
+                Ok(info)
+            }
+            _ => Ok(empty_info),
+        },
+        Err(_) => {
+            let info = announce_udp_with_port(&sock, info_hash, left, public_only, 1).await?;
+            port_one_trackers().lock().unwrap().insert(cache_key);
+            Ok(info)
+        }
     }
 }
 
@@ -282,7 +322,7 @@ async fn announce_udp_with_port(
     ann.extend_from_slice(&0u32.to_be_bytes());
     ann.extend_from_slice(&0u32.to_be_bytes());
     ann.extend_from_slice(&key);
-    ann.extend_from_slice(&100i32.to_be_bytes());
+    ann.extend_from_slice(&200i32.to_be_bytes());
     ann.extend_from_slice(&announced_port.to_be_bytes());
     sock.send(&ann).await?;
 
@@ -314,12 +354,30 @@ async fn announce_http(
         .ok_or_else(|| anyhow!("missing port"))?;
     let _ = resolve_target(host, port, public_only).await?;
 
+    let cache_key = format!("{}://{host}:{port}", parsed.scheme());
+    let prefer_port_one = public_only && port_one_trackers().lock().unwrap().contains(&cache_key);
+    if prefer_port_one {
+        return announce_http_with_port(parsed, info_hash, left, public_only, 1).await;
+    }
+
     match announce_http_with_port(parsed, info_hash, left, public_only, 0).await {
         Ok(info) if !info.peers.is_empty() => Ok(info),
-        Ok(empty_info) => announce_http_with_port(parsed, info_hash, left, public_only, 1)
-            .await
-            .or(Ok(empty_info)),
-        Err(_) => announce_http_with_port(parsed, info_hash, left, public_only, 1).await,
+        Ok(empty_info) => match announce_http_with_port(parsed, info_hash, left, public_only, 1).await {
+            Ok(info) if !info.peers.is_empty() => {
+                if public_only {
+                    port_one_trackers().lock().unwrap().insert(cache_key);
+                }
+                Ok(info)
+            }
+            _ => Ok(empty_info),
+        },
+        Err(_) => {
+            let info = announce_http_with_port(parsed, info_hash, left, public_only, 1).await?;
+            if public_only {
+                port_one_trackers().lock().unwrap().insert(cache_key);
+            }
+            Ok(info)
+        }
     }
 }
 
@@ -333,15 +391,12 @@ async fn announce_http_with_port(
     let peer_id = random_peer_id();
     let sep = if parsed.query().is_some() { "&" } else { "?" };
     let full_url = format!(
-        "{parsed}{sep}info_hash={}&peer_id={}&port={announced_port}&uploaded=0&downloaded=0&left={left}&compact=1&numwant=100",
+        "{parsed}{sep}info_hash={}&peer_id={}&port={announced_port}&uploaded=0&downloaded=0&left={left}&compact=1&numwant=200",
         percent_encode_bytes(&info_hash),
         percent_encode_bytes(&peer_id),
     );
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .user_agent("qBittorrent/5.0.3")
-        .build()?;
+    let client = shared_tracker_http_client();
     let resp = client.get(&full_url).send().await?;
     if !resp.status().is_success() {
         bail!("tracker HTTP {}", resp.status());

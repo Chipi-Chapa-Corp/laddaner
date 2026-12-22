@@ -217,6 +217,7 @@ pub struct TorrentMeta {
     pub total_length: u64,
     pub files: Vec<TorrentFile>,
     pub trackers: Vec<String>,
+    pub web_seeds: Vec<String>,
     pub raw_torrent: Vec<u8>,
 }
 
@@ -343,6 +344,20 @@ impl TorrentMeta {
             push_unique_tracker(&mut trackers, single);
         }
 
+        let mut web_seeds = Vec::new();
+        if let Some(url_list) = root.dict_get(b"url-list") {
+            if let Some(single) = url_list.as_str_lossy() {
+                push_unique_web_seed(&mut web_seeds, single);
+            } else if let Some(list) = url_list.as_list() {
+                for item in list {
+                    if let Some(s) = item.as_str_lossy() {
+                        push_unique_web_seed(&mut web_seeds, s);
+                    }
+                }
+            }
+        }
+        web_seeds.truncate(8);
+
         Ok(Self {
             info_hash,
             info_hash_hex,
@@ -352,6 +367,7 @@ impl TorrentMeta {
             total_length: offset,
             files,
             trackers,
+            web_seeds,
             raw_torrent: raw.to_vec(),
         })
     }
@@ -578,6 +594,22 @@ fn push_unique_tracker(list: &mut Vec<String>, candidate: String) {
     {
         list.push(trimmed.to_string());
     }
+}
+
+fn push_unique_web_seed(list: &mut Vec<String>, candidate: String) {
+    let trimmed = candidate.trim();
+    if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !list.iter().any(|existing| existing == trimmed)
+    {
+        list.push(trimmed.to_string());
+    }
+}
+
+pub fn is_video_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v", ".ts"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
 }
 
 pub fn is_media_file(path: &str) -> bool {

@@ -13,12 +13,16 @@ pub struct PeerActivity {
     pub connected_at: Instant,
     pub received_bytes: u64,
     pub last_piece_at: Instant,
+    pub ewma_bps: f64,
 }
 
-const RETRY_COOLDOWN: Duration = Duration::from_secs(45);
-const PATIENT_WAIT: Duration = Duration::from_secs(45);
-const IMPATIENT_WAIT: Duration = Duration::from_secs(8);
-const STALLED_AFTER_PIECE: Duration = Duration::from_secs(30);
+const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+const PATIENT_WAIT: Duration = Duration::from_secs(35);
+const IMPATIENT_WAIT: Duration = Duration::from_secs(6);
+const STALLED_AFTER_PIECE: Duration = Duration::from_secs(18);
+const SLOW_WARMUP: Duration = Duration::from_secs(12);
+const SLOW_PEER_FLOOR_BPS: f64 = 24.0 * 1024.0;
+const FAST_SWARM_THRESHOLD_BPS: f64 = 256.0 * 1024.0;
 const PATIENT_SLOTS: usize = 2;
 
 pub fn next_peers(
@@ -98,13 +102,21 @@ pub fn idle_peers(
             .map(|(peer, _)| peer)
             .collect();
 
+        let mut active_count = 0usize;
+        let mut has_fast_peer = false;
+        let mut slow_candidates: Vec<(PeerKey, f64)> = Vec::new();
+
         for &peer in active {
             if peer.info_hash != info_hash {
                 continue;
             }
+            active_count += 1;
             let Some(st) = states.get(&peer) else {
                 continue;
             };
+            if st.ewma_bps >= FAST_SWARM_THRESHOLD_BPS {
+                has_fast_peer = true;
+            }
             if st.received_bytes == 0 {
                 let budget = if patient.contains(&peer) {
                     PATIENT_WAIT
@@ -115,6 +127,17 @@ pub fn idle_peers(
                     stale.push(peer);
                 }
             } else if now.saturating_duration_since(st.last_piece_at) > STALLED_AFTER_PIECE {
+                stale.push(peer);
+            } else if now.saturating_duration_since(st.connected_at) > SLOW_WARMUP
+                && st.ewma_bps < SLOW_PEER_FLOOR_BPS
+            {
+                slow_candidates.push((peer, st.ewma_bps));
+            }
+        }
+
+        if has_fast_peer && active_count >= 12 && !slow_candidates.is_empty() {
+            slow_candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (peer, _) in slow_candidates.into_iter().take(2) {
                 stale.push(peer);
             }
         }
@@ -149,6 +172,33 @@ mod tests {
                     connected_at: now - Duration::from_secs(15 + i as u64),
                     received_bytes: 0,
                     last_piece_at: now - Duration::from_secs(15),
+                    ewma_bps: 0.0,
+                },
+            );
+        }
+
+        let stale = idle_peers(&states, &by_hash, &active, &HashMap::new(), now);
+        assert_eq!(stale.len(), 2);
+    }
+
+    #[test]
+    fn evicts_slow_tricklers_when_fast_peers_and_alternatives_exist() {
+        let now = Instant::now();
+        let candidates: Vec<PeerKey> = (2000..2020).map(peer).collect();
+        let mut by_hash = BTreeMap::new();
+        by_hash.insert([1u8; 20], candidates.clone());
+
+        let active: HashSet<PeerKey> = candidates[..12].iter().copied().collect();
+        let mut states = HashMap::new();
+        for (i, &p) in candidates[..12].iter().enumerate() {
+            let speed = if i < 3 { 4_000.0 } else { 2_000_000.0 };
+            states.insert(
+                p,
+                PeerActivity {
+                    connected_at: now - Duration::from_secs(20),
+                    received_bytes: 65_536,
+                    last_piece_at: now - Duration::from_secs(1),
+                    ewma_bps: speed,
                 },
             );
         }

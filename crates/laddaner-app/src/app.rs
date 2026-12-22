@@ -8,10 +8,10 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, div};
 use laddaner_core::{
     Config, EngineSnapshot, MagnetLink, SearchResponse, SearchResult, SelfTestReport, SourceKind,
-    SpeedPreset, TorrentEngine, TorrentMeta, embedded_browser_available, fetch_search_result_meta,
-    fetch_torrent_over_http, format_bytes, login_rutracker, parse_release,
-    resolve_magnet_via_http_cache, run_loopback_self_test, scrape_seeders, search_all_sources,
-    sign_in_via_browser, test_source_connection,
+    SpeedPreset, TorrentEngine, TorrentMeta, build_m3u8_playlist, embedded_browser_available,
+    fetch_search_result_meta, fetch_torrent_over_http, format_bytes, login_rutracker,
+    parse_release, resolve_magnet_via_http_cache, run_loopback_self_test, scrape_seeders,
+    search_all_sources, sign_in_via_browser, test_source_connection,
 };
 
 use crate::text_field::{TextField, TextFieldEvent};
@@ -868,6 +868,117 @@ impl LaddanerApp {
         cx.notify();
     }
 
+    pub fn confirm_preflight_stream(&mut self, cx: &mut Context<Self>) {
+        let Some(pf) = self.preflight.take() else {
+            return;
+        };
+        let mut selected: Vec<usize> = pf.selected_files.into_iter().collect();
+        selected.sort_unstable();
+        if selected.is_empty() {
+            selected = pf.meta.default_selected_files();
+        }
+        let clean = parse_release(&pf.meta.name).clean_title;
+        let save_dir = self.config.download_dir.clone();
+        match self
+            .engine
+            .add_stream_torrent(pf.meta, save_dir, selected, None)
+        {
+            Ok((id, url)) => {
+                self.focused_id = Some(id);
+                self.stage_mode = StageMode::Focus;
+                self.launch_stream_player(&clean, &url, cx);
+            }
+            Err(err) => {
+                self.push_toast(err.to_string(), ToastTone::Amber);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn watch_torrent_file(
+        &mut self,
+        id: &str,
+        file_index: Option<usize>,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((url, _)) = self.engine.prepare_stream(id, file_index) else {
+            self.push_toast("No playable file found".to_string(), ToastTone::Amber);
+            cx.notify();
+            return;
+        };
+        self.launch_stream_player(title, &url, cx);
+        cx.notify();
+    }
+
+    pub fn copy_stream_url(
+        &mut self,
+        id: &str,
+        file_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((url, _)) = self.engine.prepare_stream(id, file_index) else {
+            self.push_toast("No stream URL available".to_string(), ToastTone::Amber);
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+        self.push_toast("Stream URL copied · 0 B out".to_string(), ToastTone::Jade);
+        cx.notify();
+    }
+
+    fn launch_stream_player(&mut self, title: &str, stream_url: &str, cx: &mut Context<Self>) {
+        if spawn_direct_video_player(stream_url) {
+            let suffix = if self.config.protection.download_only {
+                " · 0 B out"
+            } else {
+                ""
+            };
+            self.push_toast(format!("Streaming {title}{suffix}"), ToastTone::Jade);
+            return;
+        }
+
+        let streams_dir = Config::data_dir().join("streams");
+        let _ = std::fs::create_dir_all(&streams_dir);
+        let slug: String = title
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .take(48)
+            .collect();
+        let file_stem = if slug.trim_matches('_').is_empty() {
+            "stream".to_string()
+        } else {
+            slug
+        };
+        let playlist_path = streams_dir.join(format!("{file_stem}.m3u8"));
+        let playlist = build_m3u8_playlist(title, stream_url);
+        if let Err(err) = std::fs::write(&playlist_path, playlist) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(stream_url.to_string()));
+            self.push_toast(
+                format!("Copied stream URL (playlist write failed: {err})"),
+                ToastTone::Amber,
+            );
+            return;
+        }
+        match opener::open(&playlist_path) {
+            Ok(()) => {
+                let suffix = if self.config.protection.download_only {
+                    " · 0 B out"
+                } else {
+                    ""
+                };
+                self.push_toast(format!("Streaming {title}{suffix}"), ToastTone::Jade);
+            }
+            Err(err) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(stream_url.to_string()));
+                self.push_toast(
+                    format!("Stream URL copied (player launch failed: {err})"),
+                    ToastTone::Amber,
+                );
+            }
+        }
+    }
+
     pub fn trigger_self_test(&mut self, cx: &mut Context<Self>) {
         if self.self_test_running {
             return;
@@ -1031,4 +1142,27 @@ impl Render for LaddanerApp {
                 root.child(self.render_toasts())
             })
     }
+}
+
+fn spawn_direct_video_player(stream_url: &str) -> bool {
+    if std::path::Path::new("/.flatpak-info").exists() {
+        return false;
+    }
+    let candidates: &[(&str, &[&str])] = &[
+        ("mpv", &["--force-window=immediate"]),
+        ("celluloid", &[]),
+        ("vlc", &[]),
+    ];
+    for &(bin, extra) in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(extra)
+            .arg(stream_url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.spawn().is_ok() {
+            return true;
+        }
+    }
+    false
 }
