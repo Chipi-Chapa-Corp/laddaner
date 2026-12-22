@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APP_ID="com.chipichapa.Laddaner"
-RUNTIME="org.freedesktop.Platform/x86_64/26.08"
+RUNTIME="org.gnome.Platform/x86_64/51"
 SDK="org.freedesktop.Sdk/x86_64/26.08"
 REPO_NAME="laddaner-local"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

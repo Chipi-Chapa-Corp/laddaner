@@ -1,7 +1,7 @@
 {
   "id": "com.chipichapa.Laddaner",
-  "runtime": "org.freedesktop.Platform",
-  "runtime-version": "26.08",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
   "sdk": "org.freedesktop.Sdk",
   "sdk-extensions": [
     "org.freedesktop.Sdk.Extension.rust-stable"

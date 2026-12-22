@@ -20,7 +20,7 @@ A download-only-first BitTorrent desktop client built with **Rust** and **GPUI**
 
 ## Build & Install (Flatpak)
 
-Requires `org.freedesktop.Platform//26.08`, `org.freedesktop.Sdk//26.08`, and `org.freedesktop.Sdk.Extension.rust-stable//26.08`:
+Requires `org.gnome.Platform//51` (for shared WebKitGTK 6.0 / Soup 3.0 browser sign-in), `org.freedesktop.Sdk//26.08`, and `org.freedesktop.Sdk.Extension.rust-stable//26.08`:
 
 ```bash
 ./flatpak/build-install.sh

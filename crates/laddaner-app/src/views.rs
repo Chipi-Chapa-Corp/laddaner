@@ -1262,6 +1262,10 @@ impl LaddanerApp {
                                 let id = src.id.clone();
                                 let id_toggle = id.clone();
                                 let id_test = id.clone();
+                                let id_auth = id.clone();
+                                let is_rutracker =
+                                    src.kind == laddaner_core::SourceKind::RuTracker;
+                                let signed_in = !src.cookie.trim().is_empty();
                                 let testing = self.source_testing.contains(&id);
                                 let test_status = self.source_test_status.get(&id).cloned();
                                 let fields = self.source_fields.get(&id);
@@ -1315,6 +1319,61 @@ impl LaddanerApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(12.))
+                                                    .when(is_rutracker, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "auth-src-{id_auth}"
+                                                                )))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        if signed_in {
+                                                                            this.sign_out_source(
+                                                                                &id_auth, cx,
+                                                                            );
+                                                                        } else {
+                                                                            this.sources_open =
+                                                                                false;
+                                                                            this.open_auth_prompt(
+                                                                                id_auth.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                ))
+                                                                .cursor_pointer()
+                                                                .h(px(38.))
+                                                                .px(px(16.))
+                                                                .flex()
+                                                                .items_center()
+                                                                .rounded(px(19.))
+                                                                .bg(if signed_in {
+                                                                    theme::hex(theme::CONTAINER_HIGH)
+                                                                } else {
+                                                                    theme::hex(
+                                                                        theme::PRIMARY_CONTAINER,
+                                                                    )
+                                                                })
+                                                                .hover(|s| s.opacity(0.9))
+                                                                .text_sm()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(if signed_in {
+                                                                    theme::hex(
+                                                                        theme::ON_SURFACE_VARIANT,
+                                                                    )
+                                                                } else {
+                                                                    theme::hex(
+                                                                        theme::ON_PRIMARY_CONTAINER,
+                                                                    )
+                                                                })
+                                                                .child(if signed_in {
+                                                                    "Sign out"
+                                                                } else {
+                                                                    "Sign in"
+                                                                }),
+                                                        )
+                                                    })
                                                     .child(self.m3_icon_btn(
                                                         SharedString::from(format!("test-{id}")),
                                                         "icons/activity.svg",
@@ -1344,30 +1403,50 @@ impl LaddanerApp {
                                             ),
                                     )
                                     .when_some(fields, |row, f| {
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(10.))
-                                                .child(f.url.clone())
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(10.))
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .child(f.secret.clone()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(210.))
-                                                                .child(f.proxy.clone()),
-                                                        ),
-                                                ),
-                                        )
+                                        if let Some(api_key) = &f.api_key {
+                                            row.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(10.))
+                                                    .child(f.url.clone())
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(10.))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .child(api_key.clone()),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .w(px(210.))
+                                                                    .child(f.proxy.clone()),
+                                                            ),
+                                                    ),
+                                            )
+                                        } else {
+                                            row.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(10.))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(f.url.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(210.))
+                                                            .child(f.proxy.clone()),
+                                                    ),
+                                            )
+                                        }
                                     })
                             })),
                     )
@@ -1983,69 +2062,7 @@ impl LaddanerApp {
                                 "Sign in with browser"
                             }),
                     )
-                    .child(if self.auth_manual_cookie {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.))
-                            .child(
-                                div()
-                                    .p(px(18.))
-                                    .rounded(px(22.))
-                                    .bg(theme::hex(theme::CONTAINER))
-                                    .child(self.auth_prompt_input.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .id("auth-prompt-paste")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.paste_into_auth_prompt(cx);
-                                            }))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .h(px(44.))
-                                            .px(px(20.))
-                                            .rounded(px(22.))
-                                            .bg(theme::hex(theme::CONTAINER))
-                                            .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::hex(theme::ON_SURFACE))
-                                            .child("Paste"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("auth-prompt-connect")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.confirm_auth_prompt(cx);
-                                            }))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .h(px(44.))
-                                            .px(px(22.))
-                                            .rounded(px(22.))
-                                            .bg(theme::hex(theme::ACCENT_SOFT))
-                                            .hover(|s| s.opacity(0.92))
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::hex(theme::ACCENT))
-                                            .child(icon(
-                                                "icons/check.svg",
-                                                px(16.),
-                                                theme::hex(theme::ACCENT),
-                                            ))
-                                            .child("Save cookie"),
-                                    ),
-                            )
-                    } else {
+                    .child(
                         div()
                             .flex()
                             .flex_col()
@@ -2079,8 +2096,8 @@ impl LaddanerApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::hex(theme::ON_SURFACE))
                                     .child("Sign in directly"),
-                            )
-                    })
+                            ),
+                    )
                     .when_some(self.auth_error.as_ref(), |modal, err| {
                         modal.child(
                             div()
@@ -2089,23 +2106,7 @@ impl LaddanerApp {
                                 .text_color(theme::hex(theme::TERTIARY))
                                 .child(err.clone()),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("auth-toggle-mode")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_auth_manual_cookie(window, cx);
-                            }))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(theme::hex(theme::ON_SURFACE_MUTED))
-                            .hover(|s| s.text_color(theme::hex(theme::ON_SURFACE)))
-                            .child(if self.auth_manual_cookie {
-                                "Use username & password"
-                            } else {
-                                "Or paste cookie manually"
-                            }),
-                    ),
+                    }),
             )
             .into_any_element()
     }

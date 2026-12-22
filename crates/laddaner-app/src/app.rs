@@ -55,7 +55,7 @@ pub struct PreflightState {
 
 pub struct SourceFieldSet {
     pub url: Entity<TextField>,
-    pub secret: Entity<TextField>,
+    pub api_key: Option<Entity<TextField>>,
     pub proxy: Entity<TextField>,
 }
 
@@ -95,8 +95,6 @@ pub struct LaddanerApp {
     pub auth_prompt_source: Option<String>,
     pub auth_user_input: Entity<TextField>,
     pub auth_pass_input: Entity<TextField>,
-    pub auth_prompt_input: Entity<TextField>,
-    pub auth_manual_cookie: bool,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
     pub omni_input: Entity<TextField>,
@@ -137,24 +135,12 @@ impl LaddanerApp {
 
         let auth_user_input = cx.new(|cx| TextField::new("Username", "", false, false, cx));
         let auth_pass_input = cx.new(|cx| TextField::new("Password", "", true, false, cx));
-        let auth_prompt_input = cx.new(|cx| {
-            TextField::new("bb_session=… (Cookie header)", "", false, false, cx)
-        });
 
         cx.subscribe(
             &auth_pass_input,
             |this, _field, event: &TextFieldEvent, cx| {
                 let TextFieldEvent::Submit(_) = event;
                 this.submit_password_signin(cx);
-            },
-        )
-        .detach();
-
-        cx.subscribe(
-            &auth_prompt_input,
-            |this, _field, event: &TextFieldEvent, cx| {
-                let TextFieldEvent::Submit(_) = event;
-                this.confirm_auth_prompt(cx);
             },
         )
         .detach();
@@ -180,20 +166,13 @@ impl LaddanerApp {
             let url = cx.new(|cx| {
                 TextField::new(src.kind.default_url(), src.base_url.clone(), false, false, cx)
             });
-            let secret_placeholder = match src.kind {
-                SourceKind::Torznab => "Torznab API key",
-                SourceKind::RuTracker | SourceKind::NnmClub => "Session cookie (bb_session=…)",
-            };
-            let secret_initial = match src.kind {
-                SourceKind::Torznab => src.api_key.clone(),
-                SourceKind::RuTracker | SourceKind::NnmClub => src.cookie.clone(),
-            };
-            let secret =
-                cx.new(|cx| TextField::new(secret_placeholder, secret_initial, true, false, cx));
+            let api_key = (src.kind == SourceKind::Torznab).then(|| {
+                cx.new(|cx| TextField::new("Torznab API key", src.api_key.clone(), true, false, cx))
+            });
             let proxy = cx.new(|cx| {
                 TextField::new("Proxy (optional)", src.proxy_url.clone(), false, false, cx)
             });
-            source_fields.insert(src.id.clone(), SourceFieldSet { url, secret, proxy });
+            source_fields.insert(src.id.clone(), SourceFieldSet { url, api_key, proxy });
         }
 
         let (tx, rx) = mpsc::channel();
@@ -228,8 +207,6 @@ impl LaddanerApp {
             auth_prompt_source: None,
             auth_user_input,
             auth_pass_input,
-            auth_prompt_input,
-            auth_manual_cookie: false,
             auth_busy: false,
             auth_error: None,
             omni_input,
@@ -273,7 +250,7 @@ impl LaddanerApp {
                         );
                     } else if errors > 0 {
                         self.push_toast(
-                            "Source needs cookie or mirror — open Sources".to_string(),
+                            "Source needs sign-in or mirror — open Sources".to_string(),
                             ToastTone::Amber,
                         );
                     } else {
@@ -343,11 +320,6 @@ impl LaddanerApp {
                     self.auth_busy = false;
                     match result {
                         Ok((cookie, user_agent)) => {
-                            if let Some(fields) = self.source_fields.get(&source_id) {
-                                fields.secret.update(cx, |field, cx| {
-                                    field.set_value(cookie.clone(), cx);
-                                });
-                            }
                             if let Some(src) =
                                 self.config.sources.iter_mut().find(|s| s.id == source_id)
                             {
@@ -511,26 +483,27 @@ impl LaddanerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let initial = self
-            .config
-            .sources
-            .iter()
-            .find(|s| s.id == source_id)
-            .map(|s| s.cookie.clone())
-            .unwrap_or_default();
-        self.auth_prompt_input.update(cx, |field, cx| {
-            field.set_value(initial, cx);
-        });
         self.auth_pass_input.update(cx, |field, cx| {
             field.set_value(String::new(), cx);
         });
         self.auth_prompt_source = Some(source_id);
-        self.auth_manual_cookie = false;
         self.auth_busy = false;
         self.auth_error = None;
         self.shield_open = false;
         let handle = self.auth_user_input.focus_handle(cx);
         window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn sign_out_source(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
+            src.cookie.clear();
+            src.user_agent.clear();
+            src.enabled = false;
+        }
+        self.source_test_status.remove(source_id);
+        self.save_config();
+        self.push_toast("Signed out".to_string(), ToastTone::Azure);
         cx.notify();
     }
 
@@ -551,11 +524,7 @@ impl LaddanerApp {
             return;
         };
         if !embedded_browser_available() {
-            let base = src.base_url.trim().trim_end_matches('/');
-            let login_url = format!("{base}/forum/login.php");
-            let _ = opener::open(&login_url);
-            self.auth_manual_cookie = true;
-            self.auth_error = Some("Opened in browser — paste bb_session cookie below".to_string());
+            self.auth_error = Some("Embedded browser sign-in unavailable in this runtime".to_string());
             cx.notify();
             return;
         }
@@ -596,58 +565,6 @@ impl LaddanerApp {
                 .map_err(|e| e.to_string());
             let _ = tx.send(AsyncEvent::AuthCompleted { source_id, result });
         });
-        cx.notify();
-    }
-
-    pub fn toggle_auth_manual_cookie(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.auth_manual_cookie = !self.auth_manual_cookie;
-        self.auth_error = None;
-        let handle = if self.auth_manual_cookie {
-            self.auth_prompt_input.focus_handle(cx)
-        } else {
-            self.auth_user_input.focus_handle(cx)
-        };
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    pub fn paste_into_auth_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            self.push_toast("Clipboard is empty".to_string(), ToastTone::Amber);
-            cx.notify();
-            return;
-        };
-        let cleaned = text.trim().to_string();
-        if !cleaned.is_empty() {
-            self.auth_prompt_input.update(cx, |field, cx| {
-                field.set_value(cleaned, cx);
-            });
-        }
-        cx.notify();
-    }
-
-    pub fn confirm_auth_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(source_id) = self.auth_prompt_source.clone() else {
-            return;
-        };
-        let value = self.auth_prompt_input.read(cx).value().trim().to_string();
-        if value.is_empty() {
-            self.push_toast("Paste a session cookie first".to_string(), ToastTone::Amber);
-            cx.notify();
-            return;
-        }
-        if let Some(fields) = self.source_fields.get(&source_id) {
-            fields.secret.update(cx, |field, cx| {
-                field.set_value(value.clone(), cx);
-            });
-        }
-        if let Some(src) = self.config.sources.iter_mut().find(|s| s.id == source_id) {
-            src.cookie = value;
-            src.enabled = true;
-        }
-        self.auth_prompt_source = None;
-        self.save_config();
-        self.test_source(source_id, cx);
         cx.notify();
     }
 
@@ -945,10 +862,8 @@ impl LaddanerApp {
         for src in &mut self.config.sources {
             if let Some(fields) = self.source_fields.get(&src.id) {
                 src.base_url = fields.url.read(cx).value().trim().to_string();
-                let secret = fields.secret.read(cx).value().trim().to_string();
-                match src.kind {
-                    SourceKind::Torznab => src.api_key = secret,
-                    SourceKind::RuTracker | SourceKind::NnmClub => src.cookie = secret,
+                if let Some(api_key) = &fields.api_key {
+                    src.api_key = api_key.read(cx).value().trim().to_string();
                 }
                 src.proxy_url = fields.proxy.read(cx).value().trim().to_string();
             }
