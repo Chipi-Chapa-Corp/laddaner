@@ -101,7 +101,7 @@ pub struct LaddanerApp {
     pub search_query: String,
     pub search_loading: bool,
     pub search_response: Option<SearchResponse>,
-    pub search_source_filter: Option<String>,
+    pub search_source_filters: HashSet<String>,
     pub search_sort: SortOrder,
     pub preflight: Option<PreflightState>,
     pub preflight_loading: bool,
@@ -213,7 +213,7 @@ impl LaddanerApp {
             search_query: String::new(),
             search_loading: false,
             search_response: None,
-            search_source_filter: None,
+            search_source_filters: HashSet::new(),
             search_sort: SortOrder::Seeders,
             preflight: None,
             preflight_loading: false,
@@ -472,7 +472,9 @@ impl LaddanerApp {
             self.open_sources(cx);
             return;
         }
-        self.search_source_filter = Some(source_id);
+        if !self.search_source_filters.remove(&source_id) {
+            self.search_source_filters.insert(source_id);
+        }
         self.stage_mode = StageMode::Search;
         self.sources_open = false;
         self.shield_open = false;
@@ -485,6 +487,18 @@ impl LaddanerApp {
             window.focus(&handle, cx);
             cx.notify();
         }
+    }
+
+    pub fn toggle_source_filter(&mut self, source_id: Option<String>, cx: &mut Context<Self>) {
+        match source_id {
+            None => self.search_source_filters.clear(),
+            Some(id) => {
+                if !self.search_source_filters.remove(&id) {
+                    self.search_source_filters.insert(id);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn open_auth_prompt(
@@ -774,15 +788,15 @@ impl LaddanerApp {
         self.search_query = trimmed.clone();
         self.search_loading = true;
 
-        let sources: Vec<_> = match &self.search_source_filter {
-            Some(only_id) => self
-                .config
+        let sources: Vec<_> = if self.search_source_filters.is_empty() {
+            self.config.sources.clone()
+        } else {
+            self.config
                 .sources
                 .iter()
-                .filter(|s| s.enabled && &s.id == only_id)
+                .filter(|s| s.enabled && self.search_source_filters.contains(&s.id))
                 .cloned()
-                .collect(),
-            None => self.config.sources.clone(),
+                .collect()
         };
         let tx = self.tx.clone();
         self.engine.runtime().spawn(async move {

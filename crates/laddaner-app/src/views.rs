@@ -135,12 +135,8 @@ impl LaddanerApp {
                             } else {
                                 theme::hex_alpha(theme::CONTAINER_LOW, 0x00)
                             })
-                            .hover(|s| {
-                                s.bg(if selected {
-                                    theme::hex(theme::SECONDARY_CONTAINER)
-                                } else {
-                                    theme::hex(theme::CONTAINER)
-                                })
+                            .when(!selected, |el| {
+                                el.hover(|s| s.bg(theme::hex(theme::CONTAINER)))
                             })
                             .child(category_avatar(t.parsed.category, px(46.), px(22.)))
                             .child(
@@ -263,7 +259,9 @@ impl LaddanerApp {
                                     } else {
                                         theme::hex(theme::CONTAINER_HIGH)
                                     })
-                                    .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+                                    .when(!(self.shield_open || verified), |el| {
+                                        el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+                                    })
                                     .child(icon(
                                         if verified {
                                             "icons/shield-check.svg"
@@ -387,13 +385,13 @@ impl LaddanerApp {
 
     fn render_pixel_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.search_loading || self.preflight_loading;
-        let active_source_name = self.search_source_filter.as_ref().and_then(|id| {
-            self.config
-                .sources
-                .iter()
-                .find(|s| &s.id == id)
-                .map(|s| s.name.clone())
-        });
+        let active_sources: Vec<(String, String)> = self
+            .config
+            .sources
+            .iter()
+            .filter(|s| self.search_source_filters.contains(&s.id))
+            .map(|s| (s.id.clone(), s.name.clone()))
+            .collect();
 
         div()
             .w_full()
@@ -420,34 +418,31 @@ impl LaddanerApp {
                         px(21.),
                         theme::hex(theme::ON_SURFACE_VARIANT),
                     ))
-                    .when_some(active_source_name, |bar, name| {
-                        bar.child(
-                            div()
-                                .id("clear-source-chip")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.search_source_filter = None;
-                                    cx.notify();
-                                }))
-                                .cursor_pointer()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .h(px(38.))
-                                .px(px(14.))
-                                .rounded(px(19.))
-                                .bg(theme::hex(theme::PRIMARY_CONTAINER))
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::hex(theme::ON_PRIMARY_CONTAINER))
-                                .child(name)
-                                .child(icon(
-                                    "icons/x.svg",
-                                    px(15.),
-                                    theme::hex(theme::ON_PRIMARY_CONTAINER),
-                                )),
-                        )
-                    })
+                    .children(active_sources.into_iter().map(|(sid, name)| {
+                        div()
+                            .id(SharedString::from(format!("clear-source-chip-{sid}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_source_filter(Some(sid.clone()), cx);
+                            }))
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(38.))
+                            .px(px(14.))
+                            .rounded(px(19.))
+                            .bg(theme::hex(theme::PRIMARY_CONTAINER))
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::hex(theme::ON_PRIMARY_CONTAINER))
+                            .child(name)
+                            .child(icon(
+                                "icons/x.svg",
+                                px(15.),
+                                theme::hex(theme::ON_PRIMARY_CONTAINER),
+                            ))
+                    }))
                     .child(div().flex_1().min_w_0().child(self.omni_input.clone()))
                     .child(
                         div()
@@ -902,8 +897,8 @@ impl LaddanerApp {
             .map(|r| r.results.clone())
             .unwrap_or_default();
 
-        if let Some(filter) = &self.search_source_filter {
-            results.retain(|r| &r.source_id == filter);
+        if !self.search_source_filters.is_empty() {
+            results.retain(|r| self.search_source_filters.contains(&r.source_id));
         }
         match self.search_sort {
             SortOrder::Seeders => results.sort_by_key(|a| std::cmp::Reverse(a.seeders)),
@@ -1075,7 +1070,7 @@ impl LaddanerApp {
                         let sid = s.id.clone();
                         let top_r = if i == 0 { px(28.) } else { px(8.) };
                         let bot_r = if i + 1 == src_count { px(28.) } else { px(8.) };
-                        let active_filter = self.search_source_filter.as_deref() == Some(&s.id);
+                        let active_filter = self.search_source_filters.contains(&s.id);
                         let ready = s.enabled && (!s.requires_auth() || s.has_auth());
                         let subtitle = if s.requires_auth() && !s.has_auth() {
                             "Sign in to search & download".to_string()
@@ -1099,11 +1094,13 @@ impl LaddanerApp {
                             .rounded_bl(bot_r)
                             .rounded_br(bot_r)
                             .bg(if active_filter {
-                                theme::hex(theme::SECONDARY_CONTAINER)
+                                theme::hex(theme::PRIMARY_CONTAINER)
                             } else {
                                 theme::hex(theme::CONTAINER)
                             })
-                            .hover(|st| st.bg(theme::hex(theme::CONTAINER_HIGH)))
+                            .when(!active_filter, |el| {
+                                el.hover(|st| st.bg(theme::hex(theme::CONTAINER_HIGH)))
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2234,11 +2231,13 @@ impl LaddanerApp {
             .h(px(52.))
             .rounded(px(26.))
             .bg(theme::hex(bg))
-            .hover(|s| {
-                s.bg(if danger {
-                    theme::hex(theme::ERROR_CONTAINER)
-                } else {
-                    theme::hex(theme::CONTAINER_HIGHEST)
+            .when(danger || !active, |el| {
+                el.hover(|s| {
+                    s.bg(if danger {
+                        theme::hex(theme::ERROR_CONTAINER)
+                    } else {
+                        theme::hex(theme::CONTAINER_HIGHEST)
+                    })
                 })
             })
             .child(icon(svg_path, px(22.), theme::hex(fg)))
@@ -2269,7 +2268,9 @@ impl LaddanerApp {
             } else {
                 theme::hex(theme::CONTAINER_HIGH)
             })
-            .hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+            .when(!active, |el| {
+                el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGHEST)))
+            })
             .child(icon(
                 svg_path,
                 px(20.),
@@ -2323,12 +2324,8 @@ impl LaddanerApp {
             } else {
                 theme::hex(theme::CONTAINER)
             })
-            .hover(|s| {
-                if active {
-                    s.opacity(0.92)
-                } else {
-                    s.bg(theme::hex(theme::CONTAINER_HIGH))
-                }
+            .when(!active, |el| {
+                el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGH)))
             })
             .child(icon(
                 svg_path,
@@ -2357,12 +2354,14 @@ impl LaddanerApp {
         source_id: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = self.search_source_filter == source_id;
+        let active = match &source_id {
+            None => self.search_source_filters.is_empty(),
+            Some(id) => self.search_source_filters.contains(id),
+        };
         div()
             .id(id.into())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.search_source_filter = source_id.clone();
-                cx.notify();
+                this.toggle_source_filter(source_id.clone(), cx);
             }))
             .cursor_pointer()
             .flex_shrink_0()
@@ -2375,6 +2374,9 @@ impl LaddanerApp {
                 theme::hex(theme::ACCENT_SOFT)
             } else {
                 theme::hex(theme::CONTAINER)
+            })
+            .when(!active, |el| {
+                el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGH)))
             })
             .text_base()
             .font_weight(FontWeight::SEMIBOLD)
@@ -2412,6 +2414,9 @@ impl LaddanerApp {
                 theme::hex(theme::SECONDARY_CONTAINER)
             } else {
                 theme::hex(theme::CONTAINER)
+            })
+            .when(!active, |el| {
+                el.hover(|s| s.bg(theme::hex(theme::CONTAINER_HIGH)))
             })
             .text_base()
             .font_weight(FontWeight::SEMIBOLD)

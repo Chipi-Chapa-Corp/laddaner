@@ -259,18 +259,20 @@ impl Render for TextField {
             .when(!self.large, |el| el.text_size(px(17.)))
             .child(if is_empty {
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .w_full()
-                    .child(if focused {
-                        div()
-                            .w(px(2.))
-                            .h(caret_h)
-                            .mr(px(3.))
-                            .rounded(px(1.))
-                            .bg(theme::hex(theme::PRIMARY))
-                    } else {
-                        div()
+                    .when(focused, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .w(px(2.))
+                                .h(caret_h)
+                                .rounded(px(1.))
+                                .bg(theme::hex(theme::PRIMARY)),
+                        )
                     })
                     .child(
                         div()
