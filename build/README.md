@@ -1,6 +1,6 @@
 # Distributables
 
-`.github/workflows/build.yml` builds Windows x64 and Linux x64 artifacts on pushes to `main`, pull requests, and manual runs. Pushing a `v*` tag matching `Cargo.toml` and `build/com.chipichapa.Laddaner.metainfo.xml` also deploys the Flatpak update repository to GitHub Pages and publishes the GitHub Release.
+`.github/workflows/build.yml` builds Windows x64, macOS arm64, and Linux x64 artifacts on pushes to `main`, pull requests, and manual runs. Pushing a `v*` tag matching `Cargo.toml` and `build/com.chipichapa.Laddaner.metainfo.xml` also deploys the Flatpak update repository to GitHub Pages and publishes the GitHub Release.
 
 ## Linux (Flatpak)
 
@@ -26,6 +26,16 @@ Install with automatic updates from the hosted repository:
 flatpak remote-add --user --if-not-exists laddaner https://github.com/Chipi-Chapa-Corp/laddaner/releases/latest/download/laddaner.flatpakrepo
 flatpak install --user laddaner com.chipichapa.Laddaner
 ```
+
+## macOS (DMG)
+
+On Apple Silicon macOS with Xcode and Rust (`aarch64-apple-darwin`) installed:
+
+```sh
+./scripts/package-macos.sh
+```
+
+This produces `dist/laddaner-macos-arm64.dmg`.
 
 ## Windows (NSIS)
 

@@ -1123,7 +1123,7 @@ impl Render for LaddanerApp {
             .size_full()
             .bg(theme::hex(theme::SURFACE_DIM))
             .text_color(theme::hex(theme::ON_SURFACE))
-            .font_family("Adwaita Sans")
+            .font_family(UI_FONT)
             .child(self.render_sidebar(cx))
             .child(self.render_main_stage(window, cx))
             .when(self.sources_open, |root| {
@@ -1144,25 +1144,73 @@ impl Render for LaddanerApp {
     }
 }
 
+#[cfg(target_os = "macos")]
+const UI_FONT: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
+const UI_FONT: &str = "Adwaita Sans";
+
 fn spawn_direct_video_player(stream_url: &str) -> bool {
     if std::path::Path::new("/.flatpak-info").exists() {
         return false;
     }
-    let candidates: &[(&str, &[&str])] = &[
-        ("mpv", &["--force-window=immediate"]),
-        ("celluloid", &[]),
-        ("vlc", &[]),
-    ];
-    for &(bin, extra) in candidates {
-        let mut cmd = std::process::Command::new(bin);
-        cmd.args(extra)
-            .arg(stream_url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        if cmd.spawn().is_ok() {
-            return true;
+    #[cfg(target_os = "macos")]
+    {
+        for bundle in [
+            "/Applications/IINA.app",
+            "/Applications/VLC.app",
+            "/Applications/mpv.app",
+        ] {
+            if std::path::Path::new(bundle).exists()
+                && std::process::Command::new("open")
+                    .args(["-a", bundle, stream_url])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .is_ok()
+            {
+                return true;
+            }
         }
+        let mac_candidates: &[(&str, &[&str])] = &[
+            ("/opt/homebrew/bin/mpv", &["--force-window=immediate"]),
+            ("/usr/local/bin/mpv", &["--force-window=immediate"]),
+            ("mpv", &["--force-window=immediate"]),
+            ("/opt/homebrew/bin/vlc", &[]),
+            ("/usr/local/bin/vlc", &[]),
+            ("vlc", &[]),
+        ];
+        for &(bin, extra) in mac_candidates {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(extra)
+                .arg(stream_url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
+        return false;
     }
-    false
+    #[cfg(not(target_os = "macos"))]
+    {
+        let candidates: &[(&str, &[&str])] = &[
+            ("mpv", &["--force-window=immediate"]),
+            ("celluloid", &[]),
+            ("vlc", &[]),
+        ];
+        for &(bin, extra) in candidates {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(extra)
+                .arg(stream_url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
+        false
+    }
 }

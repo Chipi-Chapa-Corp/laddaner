@@ -13,12 +13,17 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use gpui::{AppContext, Bounds, Size, TitlebarOptions, WindowBounds, WindowOptions, px};
+#[cfg(target_os = "macos")]
+use gpui::{KeyBinding, Menu, MenuItem};
 use laddaner_core::Config;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::app::LaddanerApp;
 use crate::icons::LaddanerAssets;
+
+#[cfg(target_os = "macos")]
+gpui::actions!(laddaner, [Quit]);
 
 #[derive(Clone)]
 struct LogSink {
@@ -103,6 +108,22 @@ fn main() -> Result<()> {
     let initial_arg = std::env::args().nth(1);
     let app = gpui_platform::application().with_assets(LaddanerAssets);
     app.run(move |cx| {
+        #[cfg(target_os = "macos")]
+        {
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![
+                Menu::new("Laddaner").items([MenuItem::action("Quit Laddaner", Quit)]),
+            ]);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        }
+
         let bounds = Bounds::centered(
             None,
             Size {
@@ -119,7 +140,7 @@ fn main() -> Result<()> {
             }),
             titlebar: Some(TitlebarOptions {
                 title: Some("Laddaner".into()),
-                appears_transparent: true,
+                appears_transparent: !cfg!(target_os = "macos"),
                 traffic_light_position: None,
             }),
             app_id: Some("com.chipichapa.Laddaner".into()),

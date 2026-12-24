@@ -128,6 +128,118 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache macOS release build dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/aarch64-apple-darwin/release/.fingerprint
+            target/aarch64-apple-darwin/release/build
+            target/aarch64-apple-darwin/release/deps
+          key: cargo-macos-arm64-release-${{ hashFiles('Cargo.toml', 'crates/laddaner-core/Cargo.toml', 'crates/laddaner-app/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: cargo-macos-arm64-release-
+
+      - name: Test core on macOS
+        run: cargo test --locked --package laddaner-core
+
+      - name: Build and package DMG
+        env:
+          CSC_LINK: ${{ github.event_name != 'pull_request' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.MAC_APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.MAC_APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ github.event_name != 'pull_request' && secrets.MAC_APPLE_API_ISSUER || '' }}
+        run: |
+          set -euo pipefail
+          keychain=""
+          cert_path=""
+          key_path=""
+          cleanup() {
+            if [[ -n "$keychain" ]]; then
+              security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            fi
+            rm -f "$cert_path" "$key_path"
+          }
+          trap cleanup EXIT
+
+          if [[ -n "$CSC_LINK" ]]; then
+            keychain="$RUNNER_TEMP/laddaner-signing.keychain-db"
+            keychain_password="$(openssl rand -hex 24)"
+            cert_path="$RUNNER_TEMP/laddaner-signing.p12"
+            (umask 077; printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path")
+            security create-keychain -p "$keychain_password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$keychain_password" "$keychain"
+            security import "$cert_path" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+            CODESIGN_IDENTITY="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"Developer ID Application: \([^"]*\)".*/Developer ID Application: \1/p' | head -n 1)"
+            if [[ -z "$CODESIGN_IDENTITY" ]]; then
+              echo 'No Developer ID Application signing identity found in MAC_CSC_LINK.' >&2
+              exit 1
+            fi
+            export CODESIGN_IDENTITY
+            if [[ -n "$APPLE_API_KEY" ]]; then
+              key_path="$RUNNER_TEMP/laddaner-notary-key.p8"
+              (umask 077; printf '%s' "$APPLE_API_KEY" > "$key_path")
+              export APPLE_API_KEY="$key_path"
+            fi
+          else
+            unset CODESIGN_IDENTITY APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+            if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+              echo '::warning::MAC_CSC_LINK is not set; building an unsigned ad-hoc signed macOS DMG.'
+            fi
+          fi
+
+          ./scripts/package-macos.sh
+
+      - name: Verify DMG
+        run: |
+          set -euo pipefail
+          dmg="dist/laddaner-macos-arm64.dmg"
+          test -f "$dmg"
+          hdiutil verify "$dmg"
+          mount_dir="$RUNNER_TEMP/laddaner-dmg"
+          mkdir -p "$mount_dir"
+          cleanup() { hdiutil detach "$mount_dir" -quiet >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_dir" -quiet
+          app="$mount_dir/Laddaner.app"
+          test -d "$app"
+          test -L "$mount_dir/Applications"
+          test -f "$app/Contents/Resources/icon.icns"
+          cmp LICENSE "$app/Contents/Resources/LICENSE"
+          expected_version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "com.chipichapa.Laddaner"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$expected_version"
+          /usr/bin/lipo "$app/Contents/MacOS/laddaner" -verify_arch arm64
+          codesign --verify --deep --strict "$app"
+          test "$("$app/Contents/MacOS/laddaner" --version)" = "Laddaner $expected_version"
+
+      - name: Upload macOS disk image
+        uses: actions/upload-artifact@v7
+        with:
+          name: laddaner-macos-arm64
+          path: dist/laddaner-macos-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+
   linux:
     name: Linux x64 Flatpak
     runs-on: ubuntu-latest
@@ -250,7 +362,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [validate, windows, linux, flatpak-pages]
+    needs: [validate, windows, macos, linux, flatpak-pages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -268,6 +380,7 @@ jobs:
       - name: Verify release contents
         run: |
           test -f release-artifacts/laddaner-windows-x64-setup.exe
+          test -f release-artifacts/laddaner-macos-arm64.dmg
           test -f release-artifacts/laddaner-linux-x64.flatpak
           test -f release-artifacts/laddaner.flatpakrepo
 
